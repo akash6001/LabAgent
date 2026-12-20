@@ -184,3 +184,39 @@ footer {border-top:1px solid var(--line); justify-content:space-between; padding
   .voice {flex-wrap:wrap}
   .voice button {margin:0}
 }
+/* [05] Beaker level from the phone camera */
+#beakerOverlay {z-index:1}
+#beakerOverlay.drawing {pointer-events:auto; cursor:crosshair; touch-action:none}
+.beaker {padding:20px 0; border-top:1px solid var(--line)}
+.beaker .between {margin:0 0 14px}
+.beakerGrid {display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:var(--gap)}
+.beakerMain,.beakerSide {display:flex; flex-direction:column; gap:12px; min-width:0}
+.beakerRead {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; margin:0; border-top:1px solid var(--line)}
+.beakerRead div {padding:8px 10px 0 0}
+.beakerRead dt {font:var(--label); text-transform:uppercase; color:var(--muted)}
+.beakerRead dd {margin:4px 0 0; font:660 clamp(22px,2.1vw,34px)/1 var(--sans); letter-spacing:-.04em; color:var(--ink)}
+#beakerNote {margin:0; min-height:1.4em; font-size:13px; color:var(--muted)}
+#beakerNote.warn {color:var(--danger)}
+.beaker .buttons {flex-wrap:wrap; gap:6px}
+#beakerBox[aria-pressed=true] {border-color:var(--accent); color:var(--accent)}
+#beakerSettings summary {color:var(--muted); cursor:pointer; padding:4px 0; font:var(--label); text-transform:uppercase}
+#beakerSettings p {font-size:12px; color:var(--muted); margin-top:8px}
+#beakerForm {margin-top:8px; align-items:flex-end}
+#beakerForm label {display:flex; flex-direction:column; gap:4px; font:var(--label); text-transform:uppercase; color:var(--muted)}
+#beakerForm input,#beakerForm select {font:500 14px var(--sans); color:var(--ink); background:#111; border:1px solid #383838; border-radius:0; padding:6px 8px; width:110px}
+.beakerStageHead {margin:0 !important}
+.beakerStageHead h3 {font:var(--label); text-transform:uppercase; color:var(--muted)}
+#beakerStages {list-style:none; margin:0; padding:0; display:flex; flex-direction:column}
+#beakerStages li {display:flex; align-items:center; gap:10px; padding:7px 0; border-top:1px solid var(--line); font-size:13px}
+#beakerStages li.current {box-shadow:inset 2px 0 var(--accent); padding-left:10px}
+#beakerStages li small {font:var(--label); color:var(--muted)}
+#beakerStages li button {padding:4px 8px; margin-left:auto}
+#beakerStages .runs {display:flex; gap:3px}
+#beakerStages .runs i {width:7px; height:7px; background:#555}
+#beakerStages .runs i.ok {background:var(--accent)}
+#beakerStages .runs i.bad {background:var(--danger)}
+#beakerStages .done {font:var(--label); text-transform:uppercase; color:var(--accent)}
+@media(max-width:920px){
+  .beakerGrid {grid-template-columns:minmax(0,1fr)}
+  .beakerRead {grid-template-columns:repeat(3,minmax(0,1fr))}
+}

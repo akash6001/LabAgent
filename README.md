@@ -13,6 +13,17 @@ GPT-Live 1.2 handles two-way voice and camera video. For a physical task, LabAge
 5. For a supervised dry rehearsal, describe the intended result, such as “Pick up the empty source cylinder, lift it slightly and hold it upright.” Include any required limits. Astra can choose unspecified distances and angles. No list of individual joint movements is required.
 6. Watch **Procedure** for the current or most recent viewer task and tool results. Inspect the physical arm and vessel before proceeding. A completed viewer task alone cannot confirm a secure grip, a lift or a pour. Select **End voice control** when finished.
 
+### Beaker level and tilt (phone camera)
+
+The **Beaker · phone camera** panel on the Bench reads the liquid level and tilt from the phone view. It only reads frames and never moves the arm or changes the motion interlocks.
+
+1. Stand the phone so it sees the beaker from the side, level with the liquid. Optionally stick marker 5 on the beaker, clear of the gripper, so the box follows the beaker and tilt is measured.
+2. Select **Draw beaker box** and drag over the inside of the beaker on the phone view. Put the bottom edge on the inner bottom and the top edge on a known mark above the liquid. Under **Level settings**, enter the mL at both edges (default 0 and 100).
+3. Keep the beaker upright and still. **Measure initial** and **Measure final** take the median over 1.5 s. Each saves a **Level** entry with the phone image to the notebook. They also append a row to `.labagent/beaker_measurements.csv`. **Poured** is initial minus final. Readings tilted more than 4° are refused.
+4. **Stages** tracks the workflow: pick up, pour, initial and final level, then a striped background. Mark each attempt with **Trial worked** or **Trial failed**. A stage shows **Consistent** after five successes in a row. Stage 4, or **Background: Striped card**, is for clear liquid. Put a black-and-white vertically striped card behind the beaker.
+
+The overlay shows detected marker IDs, the box, the level line with mL, and tilt. The phone view is uncalibrated. Check the first readings against the printed graduations.
+
 ### Lab notebook and graph
 
 Open the [notebook](http://127.0.0.1:8810/#notebook) to create or edit a trial. Record the volume of vinegar actually delivered in mL and the number of visible bubbles counted during the first 10 seconds after contact. Use the same counting method and camera view for each comparison. If foam hides the bubbles, leave the count blank. A measured zero is valid. LabAgent does not turn pixel changes into bubble counts.

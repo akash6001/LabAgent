@@ -5,6 +5,7 @@
 <title>LabAgent · Bench</title>
 <link rel="stylesheet" href="/instrument.css"><link rel="stylesheet" href="/secondary.css"><link rel="icon" href="/mark.svg">
 <script type="module" src="/bench.js"></script>
+<script type="module" src="/beaker.js"></script>
 </head>
 <body>
 <header><div class="wrap head">
@@ -43,6 +44,7 @@
 <div id="phoneFeed" hidden>
 <div class="feed">
 <canvas id="phoneVideo" aria-label="Live phone camera view" hidden></canvas>
+<canvas id="beakerOverlay" aria-label="Beaker level overlay" hidden></canvas>
 <span id="phoneStatus" class="dot">Phone cam / Bench</span>
 <p id="phoneWaiting">Waiting for a fresh phone frame</p>
 </div>
@@ -104,6 +106,33 @@
 </aside>
 </div>
 <div id="commandResult" role="status" hidden></div>
+<section class="panel beaker" id="beakerPanel" aria-labelledby="beakerTitle">
+<div class="between"><h2 id="beakerTitle"><small>[05]</small> Beaker level &nbsp; / &nbsp; Phone cam</h2><span class="pill" id="beakerState">Waiting</span></div>
+<div class="beakerGrid"><div class="beakerMain">
+<dl class="beakerRead">
+<div><dt>Level</dt><dd id="beakerLevel">—</dd></div>
+<div><dt>Tilt</dt><dd id="beakerTilt">—</dd></div>
+<div><dt>Initial</dt><dd id="beakerInitial">—</dd></div>
+<div><dt>Final</dt><dd id="beakerFinal">—</dd></div>
+<div><dt>Poured</dt><dd id="beakerPoured">—</dd></div>
+</dl>
+<p id="beakerNote" role="status">Start the phone bridge to read the beaker.</p>
+<div class="buttons"><button id="beakerBox" data-icon="focus" aria-pressed="false">Draw beaker box</button>
+<button id="beakerMeasureInitial">Measure initial</button><button id="beakerMeasureFinal">Measure final</button></div>
+<details id="beakerSettings"><summary>Level settings</summary>
+<form id="beakerForm" class="buttons">
+<label>Background<select id="beakerMode"><option value="plain">Plain</option><option value="stripes">Striped card</option></select></label>
+<label>Box bottom mL<input id="beakerBottom" type="number" min="0" step="any" required></label>
+<label>Box top mL<input id="beakerTop" type="number" min="0" step="any" required></label>
+<label>Beaker marker<input id="beakerTag" type="number" min="0" max="49" step="1" placeholder="None"></label>
+<button id="beakerApply">Apply</button></form>
+<p>Drag the box over the inside of the beaker: bottom edge on the inner bottom, top edge on a known mark above the liquid. With the marker in view the box follows the beaker and tilt is measured.</p>
+</details>
+</div><div class="beakerSide">
+<div class="between beakerStageHead"><h3>Stages</h3><div class="buttons"><button id="beakerPass">Trial worked</button><button id="beakerFail">Trial failed</button></div></div>
+<ol id="beakerStages"></ol>
+</div></div>
+</section>
 <div class="panel recent"><div class="between"><h2>Recent activity</h2><a href="#notebook">Open notebook ↗</a></div><div id="events"></div></div>
 </section>
 <section id="notebook" hidden>

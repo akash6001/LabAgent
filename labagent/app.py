@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .arm import ArmError, _token
+from .beaker import Beaker
 from .bench import Bench
 from .runner import current_task
 from .telemetry import Telemetry
@@ -93,6 +94,20 @@ class Command(BaseModel):
     bubbles: int | None = Field(default=None, strict=True, ge=0)
 
 
+class BeakerCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: str
+    quad: list[list[float]] | None = None
+    size: list[int] | None = None
+    mode: str | None = None
+    ml_bottom: float | None = Field(default=None, ge=0)
+    ml_top: float | None = Field(default=None, gt=0)
+    beaker_tag_id: int | None = None
+    stage: int | None = None
+    ok: bool | None = None
+    actual_ml: float | None = Field(default=None, ge=0)
+
+
 def create_app(root: Path):
     @asynccontextmanager
     async def lifespan(app):
@@ -128,6 +143,7 @@ def create_app(root: Path):
             bench.book.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.beaker = Beaker(root)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     viewer_requests: set[UUID] = set()
 
@@ -308,6 +324,59 @@ def create_app(root: Path):
             media_type="image/jpeg",
             headers={"X-Phone-Seq": str(info["seq"]), "X-Phone-Age-Ms": str(info["age_ms"])},
         )
+
+    def phone_sample():
+        b = app.state.bench
+        jpeg = b.phone_frame()
+        return (jpeg, b.phone_seq) if jpeg else None
+
+    @app.get("/api/beaker")
+    async def beaker_state():
+        """Level and tilt read from the latest phone frame. Read-only; never moves the arm."""
+        k = app.state.beaker
+        sample = phone_sample()
+        if sample:
+            await asyncio.to_thread(k.analyse, *sample)
+        else:
+            k.clear()
+        return k.status(bool(sample))
+
+    @app.post("/api/beaker")
+    async def beaker_command(cmd: BeakerCommand):
+        k = app.state.beaker
+        if cmd.action == "box":
+            if cmd.quad is None or cmd.size is None or len(cmd.size) != 2:
+                raise ValueError("The beaker box needs four corner points and the frame size.")
+            sample = phone_sample()
+            if not sample:
+                raise ValueError("Waiting for a live phone camera.")
+            await asyncio.to_thread(k.analyse, *sample)
+            k.set_roi(cmd.quad, cmd.size)
+        elif cmd.action == "settings":
+            fields = cmd.model_dump(include={"mode", "ml_bottom", "ml_top", "stage"}, exclude_none=True)
+            if "beaker_tag_id" in cmd.model_fields_set:
+                fields["beaker_tag_id"] = cmd.beaker_tag_id
+            k.configure(**fields)
+        elif cmd.action in ("initial", "final"):
+            row = await k.measure(cmd.action, phone_sample, cmd.actual_ml)
+            b = app.state.bench
+            text = (
+                f"Phone camera {cmd.action} level {row['ml']:.1f} mL ({row['mode']})."
+                if row["ml"] is not None
+                else f"Phone camera {cmd.action} level unavailable. {row['note']}"
+            )
+            sample = phone_sample()
+            b.book.add("level", text, row, image=sample[0] if sample else None)
+        elif cmd.action == "trial" and cmd.ok is not None:
+            k.trial(cmd.ok)
+        elif cmd.action == "reset_trials":
+            k.reset_trials()
+        else:
+            raise ValueError("Unavailable beaker action.")
+        sample = phone_sample()
+        if sample:
+            await asyncio.to_thread(k.analyse, *sample)
+        return k.status(bool(sample))
 
     @app.post("/api/frame")
     async def frame(request: Request):
