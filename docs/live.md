@@ -15,7 +15,7 @@ GPT-Live 1.2 receives camera video during the two-way voice session. The browser
 
 - **Compare views** requests a fresh wrist and phone pair for Astra. It saves the images and observation to the notebook without requesting motion. If either view is stale, wait for both feeds to recover.
 - **Save observation** records the primary view on the current trial. Review evidence in **Notebook**.
-- For a viewer task, Astra uses current RUA wrist observations. When a fresh phone image is paired at submission, the viewer also receives that image as a static reference. The phone reference can become outdated as the arm moves. Neither image is calibrated for distance or volume. Verify the grip and outcome in person.
+- For a viewer task, Astra uses current RUA wrist observations. It also receives the latest available phone still and its age since receipt. Network delay may make the image older. On a dropped connection, Bench continues showing the last phone image and labels its age. A delayed image provides orientation only. Live grip, clearance and alignment checks still require current evidence.
 
 ## Give a task by voice or text
 

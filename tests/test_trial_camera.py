@@ -74,6 +74,23 @@ async def feed(monkeypatch):
         yield current
 
 
+async def test_browser_gap_uses_acquisition_time_and_rejects_replayed_frame(feed):
+    from unittest.mock import AsyncMock
+
+    bench = feed.bench
+    bench.input, bench.camera, bench.latched = "wrist", None, False
+    bench.sighted = 18.5
+    bench.ingest = AsyncMock()
+    assert await feed.camera.refresh_wrist()
+    bench.ingest.assert_awaited_once_with(feed.wrist, "wrist", captured=pytest.approx(19.9))
+    bench.sighted = 19.95
+    assert not await feed.camera.refresh_wrist()
+    bench.sighted = 18.5
+    feed.switch = True
+    assert not await feed.camera.refresh_wrist()
+    bench.ingest.assert_awaited_once()
+
+
 async def test_read_only_disabled_arm_accepts_clock_corrected_pair(feed):
     assert await feed.camera.sample() == (feed.wrist, feed.phone, feed.session, feed.link)
     assert feed.requests == ["/api/session", "/api/cameras/wrist_cam", "/api/session"]

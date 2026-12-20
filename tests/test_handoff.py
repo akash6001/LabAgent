@@ -84,7 +84,7 @@ async def test_one_unchanged_mission_handoff_for_typed_or_spoken_requests(rig, v
     else:
         result = await b._request_motion("viewer_task", MISSION, source="terminal")
     assert result == RESULT and not b.busy
-    views = {"phone_frame": b.paired_phone} if phone else {}
+    views = {"phone_frame": b.phone_reference} if phone else {}
     b.viewer.task.assert_awaited_once_with(rig.identity, b.guard, instruction=WORDS, **views)
     b.viewer.pickup.assert_not_awaited()
     b.viewer.dry_transfer.assert_not_awaited()

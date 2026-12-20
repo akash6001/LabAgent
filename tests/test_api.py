@@ -162,6 +162,16 @@ async def test_frame_switch_preserves_inflight_or_calibrated_usb_input(client, b
     assert bench.input == "usb" and bench.frame == FRAME
 
 
+async def test_latest_phone_reference_survives_gap_without_faking_liveness(client, bench):
+    await bench.ingest_phone(PHONE)
+    bench.phone_time -= 15
+    assert not bench.phone_frame() and not bench.paired_phone()
+    res = await client.get("/api/phone-frame?latest=true")
+    assert res.content == PHONE and int(res.headers["x-phone-age-ms"]) >= 15000
+    await bench.ingest_phone(FRAME)
+    assert bench.phone_reference()[0] == FRAME
+
+
 async def test_phone_ingestion_has_independent_frames_sequence_and_expiry(client, bench):
     path = "/api/phone-frame"
     assert (await client.get(path)).status_code == 409

@@ -31,6 +31,8 @@ class Bench:
         self.native = NativeTools()
         self.viewer = ViewerClient()
         self.viewer_running = False
+        self.refresh_wrist = None
+        self.viewer_preparing = False
         self.require_pair = False
         self.native_running = False
         self.teacher = Teacher(self.arm.path)
@@ -123,6 +125,12 @@ class Bench:
     def phone_frame(self):
         return self._phone if self.phone_status()["online"] else None
 
+    def phone_reference(self):
+        """Latest validated upload for context only. Never renew its timestamp."""
+        if self._phone is not None:
+            return self._phone, max(0.0, time.monotonic() - self.phone_time)
+        return None
+
     def paired_phone(self):
         if self.input == "wrist" and self.fresh and abs(self.sighted - self.phone_time) <= PAIR_SECONDS:
             return self.phone_frame()
@@ -186,7 +194,7 @@ class Bench:
                 issue = str(exc)
         return markers, result, issue
 
-    async def ingest(self, data, source="usb"):
+    async def ingest(self, data, source="usb", *, captured=None):
         if self._frames.locked():
             raise ValueError("A camera frame is being processed.")
         if source not in {"usb", "wrist"}:
@@ -198,7 +206,7 @@ class Bench:
             self.baseline = self.frame = None
             self.input = source
         async with self._frames:
-            received = time.monotonic()
+            received = time.monotonic() if captured is None else captured
             try:
                 tags, result, issue = await asyncio.to_thread(self._inspect, data)
             except Exception as exc:
@@ -351,6 +359,16 @@ class Bench:
         finally:
             self.book.add("stop", reason + " Check the arm and any liquid flow in person.")
         return {"message": "Software stop latched. Check the arm. No automatic restart."}
+
+    async def wrist_watch(self):
+        while True:
+            await asyncio.sleep(0.18)
+            if (
+                (self.viewer_preparing or self.viewer_running)
+                and self.refresh_wrist
+                and time.monotonic() - self.sighted > 0.65
+            ):
+                await self.refresh_wrist()
 
     async def monitor(self):
         while True:
@@ -534,6 +552,14 @@ class Bench:
         self.approving = True
         stamp = self.generation
         try:
+            if name in VIEWER_ACTIONS and self.input == "wrist" and self.refresh_wrist:
+                if not self.fresh:
+                    self.phase = "Refreshing wrist"
+                    await self.refresh_wrist()
+                    if self.generation != stamp:
+                        raise ArmError("Motion request interrupted.")
+                    self.phase = "Preview"
+                self.viewer_preparing = True
             self.guard()
             if name in VIEWER_ACTIONS:
                 instruction = args.get("instruction", "")
@@ -561,7 +587,8 @@ class Bench:
                 plan = {
                     "identity": identity,
                     "summary": "RUA viewer · " + (instruction or "Supervised cylinder pickup."),
-                    "phone": self.paired_phone() is not None,
+                    "phone": (self.phone_reference() if name == "viewer_task" else self.paired_phone())
+                    is not None,
                 }
             elif name == "move_relative":
                 plan = await self.native.prepare_translation(**args)
@@ -580,6 +607,7 @@ class Bench:
             self.viewer_running = name in VIEWER_ACTIONS
             self.motion = asyncio.create_task(self._run_native(name, args, plan, start_id))
         finally:
+            self.viewer_preparing = False
             self.approving = False
             if not self.native_running:
                 self.require_pair = False
@@ -597,6 +625,8 @@ class Bench:
         try:
             if name in VIEWER_ACTIONS:
                 views = {"phone_frame": self.paired_phone} if plan.get("phone") else {}
+                if name == "viewer_task" and self.phone_reference() is not None:
+                    views = {"phone_frame": self.phone_reference}
                 delegate = getattr(self.viewer, VIEWER_ACTIONS[name])
                 try:
                     self.guard()

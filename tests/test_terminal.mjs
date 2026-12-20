@@ -22,14 +22,14 @@ const script = source.slice(0, start).replace(/^import .*;$/m, "") + [
 
 function element(tag) {
   return {
-    tag, dataset: {}, value: "", textContent: "", children: [],
+    tag, dataset: {}, value: "", textContent: "", children: [], classList:{toggle(){}},
     append(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
     close() {},
   };
 }
 
-function bench({ connected = true, open = async () => {}, reply = async () => ({}), state = {} } = {}) {
+function bench({ connected = true, open = async () => {}, reply = async () => ({}), state = {}, clock=()=>10000, timers={} } = {}) {
   const nodes = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, element(id)]));
   const requests = [];
   const document = {
@@ -38,8 +38,8 @@ function bench({ connected = true, open = async () => {}, reply = async () => ({
   };
   const context = {
     document, window: { addEventListener() {} }, fixture: { connected, open, state },
-    performance: { now: () => 10000 }, crypto: { randomUUID }, AbortSignal,
-    setInterval() {}, setTimeout() {}, clearTimeout() {},
+    performance: { now: clock }, crypto: { randomUUID }, AbortSignal, AbortController,
+    setInterval(fn,ms) { timers[ms]=fn; }, setTimeout() {}, clearTimeout() {},
     ResizeObserver: class { observe() {} }, LiveClient: class {},
     async fetch(url, { method, body, headers }) {
       const request = { url, method, body: body && JSON.parse(body), headers };
@@ -56,8 +56,31 @@ function bench({ connected = true, open = async () => {}, reply = async () => ({
     await nodes.viewerCommand.onsubmit({ preventDefault() { prevented = true; } });
     assert.ok(prevented);
   }
-  return { nodes, requests, submit, document, poll: context.pollRun };
+  return { nodes, requests, submit, document, poll: context.pollRun, context };
 }
+
+test("a phone outage preserves the last picture and age until a new JPEG arrives",async()=>{
+  let now=10000, seq=1;
+  const timers={}, drawn=[];
+  const {nodes,context}=bench({timers,clock:()=>now,state:{phone:{seq:1}}});
+  nodes.phoneVideo.getContext=()=>({drawImage:b=>drawn.push(b.id)});
+  context.createImageBitmap=async id=>({width:720,height:1280,id,close(){}});
+  context.fetch=async()=>{
+    if(!seq)throw Error("Wi-Fi unavailable");
+    return {ok:true,headers:{get:key=>key.endsWith("Seq")?String(seq):"100"},blob:async()=>seq};
+  };
+  context.phoneVisibility();
+  await timers[250]();
+  seq=0; now+=5000;
+  await timers[250]();
+  timers[500]();
+  assert.equal(nodes.phoneVideo.hidden,false);
+  assert.equal(nodes.phoneFeed.hidden,false);
+  assert.match(nodes.phoneStatus.textContent,/Last frame · 5s/);
+  seq=2;
+  await timers[250]();
+  assert.deepEqual(drawn,[1,2]);
+});
 
 test("the terminal sends each natural command intact, without inferring a distance or splitting steps", async () => {
   const { nodes, requests, submit } = bench();

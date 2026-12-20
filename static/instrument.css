@@ -54,6 +54,13 @@ nav a.active {background:transparent; color:var(--ink); box-shadow:inset 0 -1px 
 #phoneFeed {position:relative; width:46%; margin:16px var(--gap) 64px 0}
 #phoneFeed .feed {position:absolute; inset:0; aspect-ratio:auto; min-height:0; border:1px solid var(--line); background:#101010}
 #phoneStatus {position:absolute; top:8px; left:8px; background:#080808df; padding:6px}
+#phoneStatus:not(.on) {color:#ffcb85}
+#phoneFeed .feed {overflow:hidden}
+#phoneVideo {object-fit:contain; background:#101010}
+@media(min-width:921px){
+  #instruments .feedPanel {justify-content:flex-start}
+  #instruments .cameraGrid {min-height:calc(clamp(175px,23vh,320px) + 40px)}
+}
 #phoneFeed:not([hidden])+.twin #armScene {left:0; top:20%}
 #phoneFeed:not([hidden])+.twin .heroType {font-size:16cqw; top:70px}
 #phoneFeed:not([hidden])~.sceneStats {flex-wrap:nowrap}

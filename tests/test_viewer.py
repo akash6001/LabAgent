@@ -190,6 +190,25 @@ async def test_pickup_reports_viewer_result_without_claiming_verification(rig, o
     assert "10 mm" in data["task"] and "Never open" in data["task"]
 
 
+async def test_delayed_phone_reference_is_labeled_in_the_admitted_task(rig):
+    result = await rig.client.task(
+        IDENTITY, lambda: None, phone_frame=lambda: (PHONE, 22.51), instruction="Lift it."
+    )
+    assert result["outcome"] == "completed"
+    request = rig.current["request"]
+    assert "22.51 seconds" in request["task"] and "context only" in request["task"]
+    assert request["attachmentFilenames"] == ["phone-reference.jpg"]
+
+
+async def test_viewer_task_waits_for_next_phone_frame_before_posting_once(rig):
+    frames = iter([None, PHONE, PHONE])
+    result = await rig.client.task(
+        IDENTITY, lambda: None, phone_frame=lambda: next(frames), instruction="Lift it."
+    )
+    assert result["outcome"] == "completed"
+    assert len([r for r in rig.http if r.method == "POST"]) == 1
+
+
 async def test_phone_photo_is_captured_once_after_preflight_and_wrist_stays_live(rig):
     def capture():
         assert rig.http[-1].url.path == f"/api/cameras/{CAMERA}"

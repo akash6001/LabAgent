@@ -102,6 +102,8 @@ def create_app(root: Path):
         bench = app.state.bench = Bench(root)
         app.state.telemetry = Telemetry()
         trials = app.state.trials = TrialSupervisor(bench, app.state.telemetry)
+        bench.refresh_wrist = trials.camera.refresh_wrist
+        wrist_watch = asyncio.create_task(bench.wrist_watch())
         clock = asyncio.create_task(maintain()) if os.getenv("LABAGENT_WSL_CHRONY") == "1" else None
         stream = asyncio.create_task(app.state.telemetry.run())
         watchdog = asyncio.create_task(bench.monitor())
@@ -117,7 +119,7 @@ def create_app(root: Path):
                 finally:
                     await asyncio.gather(bench.motion, return_exceptions=True)
             await bench.live.close()
-            tasks = [watchdog, first, stream]
+            tasks = [watchdog, first, stream, wrist_watch]
             if clock:
                 tasks.append(clock)
             for task in tasks:
@@ -294,9 +296,10 @@ def create_app(root: Path):
         return b.phone_status()
 
     @app.get("/api/phone-frame")
-    async def phone_view():
+    async def phone_view(latest: bool = False):
         b = app.state.bench
-        jpeg = b.phone_frame()
+        reference = b.phone_reference() if latest else None
+        jpeg = reference[0] if reference else b.phone_frame()
         if not jpeg:
             raise ArmError("Waiting for a live phone camera.")
         info = b.phone_status()

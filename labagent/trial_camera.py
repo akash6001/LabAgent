@@ -81,6 +81,44 @@ class TrialCamera:
         link = self.telemetry.snapshot()
         return _source(session, link), session, link
 
+    async def refresh_wrist(self):
+        """Bridge a browser upload gap using the same recorded RUA wrist camera."""
+        bench = self.bench
+        if bench.latched or bench.input != "wrist" or bench.camera:
+            return False
+        previous = bench.sighted
+        try:
+            async with asyncio.timeout(0.75):
+                source, _, _ = await self._session()
+                reply = await self.viewer.get(
+                    "/api/cameras/" + source[-1]["name"], follow_redirects=False
+                )
+                reply.raise_for_status()
+                stamp = int(reply.headers["x-captured-at-unix-ns"])
+                if (
+                    reply.headers.get("content-type", "").split(";")[0].strip() != "image/jpeg"
+                    or not 4 <= len(reply.content) <= 4_000_000
+                    or not reply.content.startswith(b"\xff\xd8\xff")
+                    or not reply.content.endswith(b"\xff\xd9")
+                ):
+                    return False
+                current, _, link = await self._session()
+                age = (time.time_ns() - stamp) / 1e9 + link["clock_offset_ms"] / 1000
+                acquired = time.monotonic() - age
+                if (
+                    source != current
+                    or not 0 <= age < 0.75
+                    or acquired <= previous
+                    or bench.sighted != previous
+                    or bench.latched
+                    or bench.input != "wrist"
+                ):
+                    return False
+                await bench.ingest(reply.content, "wrist", captured=acquired)
+                return True
+        except ArmError, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OverflowError:
+            return False
+
     async def sample(self) -> tuple[bytes, bytes, dict, dict]:
         """Pair a remote capture timestamp with the phone's local receipt time."""
         try:

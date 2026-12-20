@@ -206,7 +206,11 @@ async function startFeed(){
       async onLost(reason){
         stream=null;
         invalidateFeed();
-        $("camstate").textContent="Reconnecting camera…";
+        // Keep the last decoded image on the display only, never upload it again.
+        if(frame.width&&frame.height&&overlay.width===frame.width){
+          overlay.getContext("2d").drawImage(frame,0,0);
+        }
+        $("camstate").textContent="Last wrist frame · Reconnecting";
         video.srcObject=null;
         if(state?.running)void stop();
         toast(reason);
@@ -217,7 +221,7 @@ async function startFeed(){
         await displayFeed(current);
         if(current===stream)toast("Wrist video restored.");
       },
-      onRetry(reason){$("camstate").textContent=reason;},
+      onRetry(reason){$("camstate").textContent="Last wrist frame · Reconnecting";$("camstate").title=reason;},
     });
     stream=wrist.stream;
   }else{
@@ -652,9 +656,19 @@ function drawGraph(){
 }
 new ResizeObserver(drawGraph).observe($("bubblePlot"));
 // The second view never updates the primary camera interlock.
-let phoneOnline=false, phoneSeq=null, phoneExpiry, phoneRequest, phoneDeadline=0;
+let phoneOnline=false, phoneSeq=null, phoneRequest, phoneDeadline=0, phoneReceived=null;
+function phoneLabel(){
+  if(phoneReceived===null)return;
+  const age=Math.max(0,performance.now()-phoneReceived);
+  const fresh=age<1500 && phoneOnline;
+  $("phoneStatus").classList.toggle("on",fresh);
+  $("phoneStatus").textContent=fresh?"Phone cam / Bench":"Last frame · "+Math.floor(age/1000)+"s ago";
+  compareVisibility();
+}
+setInterval(phoneLabel,500);
 function compareVisibility(){
-  $("comparePanel").hidden=!wrist||!stream||!lastUpload||performance.now()-lastUpload>=1750||$("phoneVideo").hidden;
+  $("comparePanel").hidden=!wrist||$("phoneVideo").hidden;
+  $("compareViews").disabled=!!$("compareViews").dataset.working||!stream||!lastUpload||performance.now()-lastUpload>=1750||performance.now()>=phoneDeadline;
 }
 click("compareViews",async()=>{
   const button=$("compareViews"), result=$("comparison");
@@ -667,23 +681,14 @@ click("compareViews",async()=>{
   }catch(e){result.textContent=e.message;}
   finally{button.disabled=false;}
 });
-function clearPhone(){
-  phoneDeadline=0;
-  clearTimeout(phoneExpiry);
-  $("phoneVideo").hidden=true;
-  $("phoneWaiting").hidden=false;
-  $("phoneStatus").classList.remove("on");
-  compareVisibility();
-}
 function phoneVisibility(){
-  if(!phoneOnline||document.hidden||page!=="bench"){
+  if(document.hidden||page!=="bench"){
     phoneRequest?.abort();
-    clearPhone();
-    $("phoneFeed").hidden=true;
-    if(!phoneOnline)phoneSeq=null;
     return;
   }
-  $("phoneFeed").hidden=false;
+  if(phoneOnline||state?.phone?.seq>0||phoneReceived!==null)$("phoneFeed").hidden=false;
+  if(!state?.phone?.seq)phoneSeq=null;
+  phoneLabel();
   compareVisibility();
 }
 document.addEventListener("visibilitychange",phoneVisibility);
@@ -693,32 +698,29 @@ setInterval(async()=>{
   const started=performance.now();
   let bitmap;
   try{
-    const response=await fetch("/api/phone-frame",{
+    const response=await fetch("/api/phone-frame?latest=true",{
       headers:{"X-LabAgent":"1"},cache:"no-store",
       signal:AbortSignal.any([phoneRequest.signal,AbortSignal.timeout(1200)])
     });
     const seq=response.headers.get("X-Phone-Seq");
     const stamp=response.headers.get("X-Phone-Age-Ms");
     const age=Number(stamp);
-    if(!response.ok||!seq||!stamp||!Number.isFinite(age)||age<0||age>=1500){clearPhone();return;}
+    if(!response.ok||!seq||!stamp||!Number.isFinite(age)||age<0)return;
     if(seq===phoneSeq&&!$("phoneVideo").hidden)return;
     bitmap=await createImageBitmap(await response.blob());
-    const remaining=1500-age-(performance.now()-started);
-    if(phoneRequest.signal.aborted||remaining<=0){clearPhone();return;}
+    if(phoneRequest.signal.aborted)return;
     const canvas=$("phoneVideo");
     if(canvas.width!==bitmap.width||canvas.height!==bitmap.height){
       canvas.width=bitmap.width;canvas.height=bitmap.height;
     }
     canvas.getContext("2d").drawImage(bitmap,0,0);
     phoneSeq=seq;
-    phoneDeadline=performance.now()+remaining;
+    phoneReceived=started-age;
+    phoneDeadline=phoneReceived+1500;
     canvas.hidden=false;
     $("phoneWaiting").hidden=true;
-    $("phoneStatus").classList.add("on");
-    compareVisibility();
-    clearTimeout(phoneExpiry);
-    phoneExpiry=setTimeout(clearPhone,remaining);
-  }catch{clearPhone();}
+    phoneLabel();
+  }catch{phoneLabel();}
   finally{bitmap?.close();phoneRequest=null;}
 },250);
 function renderDryTrial(trial){
@@ -771,7 +773,7 @@ function render(s){
   const camerasReady=!!(s.camera&&stream&&lastUpload&&performance.now()-lastUpload<1750&&
     s.camera_source===(wrist?"wrist":"usb"));
   $("observe").disabled=!camerasReady;
-  $("feedCount").textContent=[camerasReady?(wrist?"Wrist":"USB"):"",phoneOnline?"Phone":""].filter(Boolean).join(" + ")||"Waiting";
+  $("feedCount").textContent=[camerasReady?(wrist?"Wrist":"USB"):"",phoneOnline?"Phone":phoneReceived!==null?"Phone still":""].filter(Boolean).join(" + ")||"Waiting";
   const v=s.analysis.vessels;
   const issue=s.issue||v?.vinegar?.reason||v?.beaker?.reason;
   $("markers").textContent=!camerasReady?"Waiting for camera":s.calibrated?issue||"Reference matched":ids.length+"/6 detected · Fixed path only";

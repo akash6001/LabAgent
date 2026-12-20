@@ -369,6 +369,17 @@ class _ViewerRun:
             payload = self.history_request.copy()
             if phone_frame is not None:
                 frame = phone_frame()
+                if self.kind == "task" and isinstance(frame, tuple):
+                    frame, age = frame
+                    if not math.isfinite(age) or age < 0:
+                        raise ViewerRefused("Invalid phone reference timestamp.")
+                    label = (
+                        f" Phone reference received {age:.2f} seconds before submission. "
+                        "Capture may be older due to network delay. This is context only. "
+                        "Never use it to establish current clearance, grip or alignment."
+                    )
+                    self.history_request["task"] += label
+                    payload["task"] = self.history_request["task"]
                 if (
                     not isinstance(frame, bytes)
                     or not frame.startswith(b"\xff\xd8\xff")
@@ -464,6 +475,14 @@ class _ViewerRun:
                     raise ViewerRefused("Configure OPENAI_API_KEY on the backend for the RUA viewer.")
                 headers["X-Model-Api-Key"] = key
             await _check_frame(self.http, camera)
+            # A just-arrived wrist image may precede the next phone upload.
+            # Wait for a pair before the last pose check, never retry a POST.
+            if self.kind == "task" and phone_frame is not None:
+                for _ in range(12):
+                    check()
+                    if phone_frame() is not None:
+                        break
+                    await asyncio.sleep(0.05)
             state = await _feedback(arm)
             _unchanged(start, state)
             opening = state.gripper_opening
