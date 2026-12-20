@@ -11,7 +11,7 @@
     "approach_back_mm": 60,
     "carry_clearance_mm": 20,
     "tag_to_base_mm": 165,
-    "tag_to_rim_mm": 10,
+    "tag_to_rim_mm": 15,
     "rim_clearance_mm": 15,
     "gripper_open": 0.8,
     "gripper_close": 0.0,
