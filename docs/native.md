@@ -1,22 +1,16 @@
-# Using RUA tools from GPT-Live
+# RUA tools and motion paths
 
-Follow [the arm guide](arm.md) to select the assignment. Keep the operator at the bench with the independent cutoff accessible. Use one controller at a time. Do not run the viewer's agent alongside LabAgent.
+Follow [the arm guide](arm.md) to select the assignment and [the voice guide](live.md) for voice and terminal commands. Supervise the arm with the independent cutoff accessible. Use one controller at a time.
 
-LabAgent requests session recording for all motion, as required by the event server. Read-only feedback monitoring does not start a control session. A live connection can report disabled motors.
+## Voice and terminal
 
-LabAgent exposes all five RUA robot tools for the selected arm to GPT-6.3 Astra Fast. **An explicit spoken motion command can move the robot immediately**, without a per-job approval screen. The model cannot enable motors, dismiss faults or choose another robot. Clear the workspace before speaking and keep other conversations away from the microphone.
+GPT-Live exposes two read-only RUA tools directly, `observe_robot` and `preview_pose`. LabAgent handles stop requests locally. A preview checks reachability, leaving path clearance to be verified separately.
 
-| Tool | What happens |
-| --- | --- |
-| `observe_robot` | Reads tool coordinates, orientation, joints, jaw opening and controller state. The live camera supplies video separately. The history option returns the last confirmed native result in this process. |
-| `preview_pose` | Checks up to eight poses without moving. A reachable endpoint does not guarantee obstacle clearance along the path. |
-| `run_job` | Checks the requested steps against current feedback and executes the resulting plan once. |
-| `rehome` | Opens the gripper first, returns to the saved joint position and restores the saved jaw opening. Only request this with an empty, fully open gripper and a clear path. |
-| `stop` | Invalidates any pending plan. During a native action LabAgent requests job cancellation and a powered hold. No automatic return follows. |
+Ordinary spoken and typed motion requests go through `viewer_task` to the recorded RUA viewer session. The viewer agent owns execution. Direct native jobs, relative translations and rehoming are absent from the voice tool catalog. The taught vinegar pour has its own execution path.
 
-Try asking “Where is the gripper?” and then “Preview a move 10 mm higher with the same orientation.” Neither request should move the arm. For a small jaw movement with empty jaws and clear surroundings, say “Open the gripper by five percent.” Say “Stop” to interrupt. If the robot responds unexpectedly, use the independent cutoff.
+## Native controller internals
 
-## Motion limits
+The following limits describe the separate Python implementation in `labagent/native.py`. They do not describe the viewer agent's motion limits.
 
 Coordinates are in millimetres in RUA's world frame. Joint values use degrees. Jaw opening runs from 0 closed to 1 open. A single-use internal plan expires if submission has not started within 10 seconds. A change in the device, revision, starting pose, gripper or request can invalidate the action.
 

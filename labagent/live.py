@@ -154,21 +154,23 @@ _UNCLEAR_NOTE = re.compile(
 
 def _command(utterance):
     text = " ".join(utterance.casefold().replace(",", " ").split())
-    if text.count("?") == 1 and re.match(_ADDRESS + _POLITE, text):
-        text = text.removesuffix("?")
+    if text.count("?") == 1 and re.match(r"(?:(?:hello|hi) )?" + _ADDRESS + _POLITE, text):
+        return text.removesuffix("?")
     return text
 
 
 def _viewer_command(text):
-    # ASR sometimes punctuates a polite request before the speaker repeats
-    # it. Allow this boundary only for the same action verb. The actual
-    # viewer receives the whole original utterance, including precautions.
-    text = _command(re.sub(r"^(?:hello|hi) ", "", text))
-    first, boundary, rest = text.partition("? ")
-    if boundary and "?" not in rest:
-        request = re.match(_ADDRESS + _POLITE + r"(\w+)\b", first)
-        if request and re.match(r"(?:please )?" + re.escape(request[1]) + r"\b", rest):
-            return first + " " + rest
+    text = re.sub(r"^(?:hello|hi) ", "", text)
+    request = re.match(_ADDRESS + _POLITE, text)
+    if request and text.count("?") == 1 and "? " in text:
+        # A question mark between clauses is only punctuation for an exact
+        # repetition or a bare upward lift clarified as lifting the arm.
+        first, rest = text[request.end() :].split("? ", 1)
+        rest = rest.removeprefix("please ").rstrip(".!")
+        if first == rest or (
+            first == "lift it up" and rest in {"lift the robot arm up", "lift the arm up"}
+        ):
+            return text.partition("?")[0]
     return text
 
 

@@ -81,27 +81,35 @@ class TrialCamera:
         link = self.telemetry.snapshot()
         return _source(session, link), session, link
 
+    async def _wrist_frame(self):
+        source, _, _ = await self._session()
+        name = source[-1]["name"]
+        reply = await self.viewer.get(f"/api/cameras/{name}", follow_redirects=False)
+        reply.raise_for_status()
+        stamp = reply.headers.get("x-captured-at-unix-ns", "")
+        mime = reply.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if mime != "image/jpeg" or not re.fullmatch(r"[0-9]{1,20}", stamp):
+            raise ArmError("The wrist camera did not provide a timestamped JPEG.")
+        return source, reply.content, int(stamp)
+
     async def refresh_wrist(self):
         """Bridge a browser upload gap using the same recorded RUA wrist camera."""
         bench = self.bench
-        # Keep viewing available during inspection, even before browser upload
-        # resumes after restart. This path never authorizes or resumes motion.
-        if bench.input not in (None, "wrist") or bench.camera:
+
+        # Recover only a previously connected wrist feed. Camera off clears input.
+        def wrist_selected():
+            return bench.input == "wrist" and not bench.camera
+
+        if not wrist_selected():
             return False
         previous = bench.sighted
         try:
             async with asyncio.timeout(0.75):
-                source, _, _ = await self._session()
-                reply = await self.viewer.get(
-                    "/api/cameras/" + source[-1]["name"], follow_redirects=False
-                )
-                reply.raise_for_status()
-                stamp = int(reply.headers["x-captured-at-unix-ns"])
+                source, wrist, stamp = await self._wrist_frame()
                 if (
-                    reply.headers.get("content-type", "").split(";")[0].strip() != "image/jpeg"
-                    or not 4 <= len(reply.content) <= 4_000_000
-                    or not reply.content.startswith(b"\xff\xd8\xff")
-                    or not reply.content.endswith(b"\xff\xd9")
+                    not 4 <= len(wrist) <= 4_000_000
+                    or not wrist.startswith(b"\xff\xd8\xff")
+                    or not wrist.endswith(b"\xff\xd9")
                 ):
                     return False
                 current, _, link = await self._session()
@@ -112,11 +120,10 @@ class TrialCamera:
                     or not 0 <= age < 0.75
                     or acquired <= previous
                     or bench.sighted != previous
-                    or bench.input not in (None, "wrist")
-                    or bench.camera
+                    or not wrist_selected()
                 ):
                     return False
-                await bench.ingest(reply.content, "wrist", captured=acquired)
+                await bench.ingest(wrist, "wrist", captured=acquired)
                 return True
         except ArmError, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OverflowError:
             return False
@@ -125,17 +132,7 @@ class TrialCamera:
         """Pair a remote capture timestamp with the phone's local receipt time."""
         try:
             async with asyncio.timeout(4):
-                source, _, _ = await self._session()
-                name = source[-1]["name"]
-                reply = await self.viewer.get(f"/api/cameras/{name}", follow_redirects=False)
-                reply.raise_for_status()
-                stamp = reply.headers.get("x-captured-at-unix-ns", "")
-                if reply.headers.get("content-type", "").split(";")[
-                    0
-                ].strip().lower() != "image/jpeg" or not re.fullmatch(r"[0-9]{1,20}", stamp):
-                    raise ArmError("The wrist camera did not provide a timestamped JPEG.")
-                wrist_ns = int(stamp)
-                wrist = reply.content
+                source, wrist, wrist_ns = await self._wrist_frame()
                 phone, phone_time = self.bench.phone_frame(), self.bench.phone_time
                 if not phone:
                     raise ArmError("A fresh phone camera frame is required.")

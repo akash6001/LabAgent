@@ -151,6 +151,22 @@ async def test_frame_mode_changes_clear_baseline(client):
     assert response.status_code == 409 and "USB" in response.json()["detail"]
 
 
+async def test_close_camera_invalidates_motion_input_until_new_upload(client, bench):
+    headers = LOCAL | {"x-camera-source": "wrist"}
+    assert (
+        await client.post("/api/frame", headers=headers, content=b"\xff\xd8invalid")
+    ).status_code == 409
+    assert bench.input is None
+    await client.post("/api/frame", headers=headers, content=FRAME)
+    assert bench.fresh
+    assert (await client.delete("/api/frame")).status_code == 403
+    assert (await client.delete("/api/frame", headers=LOCAL)).status_code == 200
+    assert bench.input is None and not bench.fresh
+    assert (await client.get("/api/snapshot")).status_code == 409
+    await client.post("/api/frame", headers=headers, content=FRAME)
+    assert bench.input == "wrist" and bench.fresh
+
+
 async def test_frame_switch_preserves_inflight_or_calibrated_usb_input(client, bench):
     await client.post("/api/frame", headers=LOCAL, content=FRAME)
     headers = LOCAL | {"x-camera-source": "wrist"}

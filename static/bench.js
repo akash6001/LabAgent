@@ -11,7 +11,6 @@ const glyphs = {
   mic:"M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-3 0h6",
   plus:"M12 5v14M5 12h14",
   refresh:"M20 10a8 8 0 1 0-2 8M20 4v6h-6",
-  lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2",
   tune:"M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0m6 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
   path:"M6 17a2.5 2.5 0 1 0 .01 0M17 3a2.5 2.5 0 1 0 .01 0M6 17h11a3 3 0 0 0 0-6H6a3 3 0 0 1 0-6h8",
 };
@@ -54,7 +53,7 @@ function click(id, fn) {
     finally { delete $(id).dataset.working; refresh(); }
   };
 }
-let state, page, stream, mic, wrist, opening, voiceState="closed", selected, previewURL, lastEvent, lastPose;
+let state, page, stream, mic, wrist, opening, voiceState="closed", selected, lastEvent, lastPose;
 let retryVoice, retryDelay=1000, keepVoice=false;
 const video=$("video"), frame = document.createElement("canvas"), overlay=$("overlay");
 const voice = new LiveClient((status, detail) => {
@@ -120,14 +119,13 @@ function draw(tags){
     ctx.closePath();ctx.stroke();ctx.fillText(id,tag.corners[0][0],tag.corners[0][1]-6);
   }
 }
-let lastPreview=0, lastDecoded=0, lastUpload=0, frameError="";
+let lastDecoded=0, lastUpload=0, frameError="";
 function invalidateFeed() {
   lastDecoded=lastUpload=0;
   frameError="";
   draw({});
   $("resolution").textContent="";
   $("camstate").classList.remove("on");
-  $("reference").hidden=true; $("noPreview").hidden=false;
   $("authorize").disabled=$("calibrate").disabled=$("observe").disabled=true;
 }
 // Browsers can suspend video frame callbacks in hidden tabs or on the notebook page.
@@ -142,6 +140,7 @@ setInterval(()=>{
   if(wrist)void wrist.retry("Wrist video stalled.");
   else {void closeCam();toast("USB video stalled. Check the camera and start it again.");}
 },500);
+let pendingFrame;
 async function sendFrame(current){
   if (current!==stream || video.readyState<2 || !video.videoWidth) return;
   const captured=performance.now();
@@ -153,13 +152,8 @@ async function sendFrame(current){
   frame.getContext("2d").drawImage(video,0,0);
   const jpeg=await new Promise(resolve=>frame.toBlob(resolve,"image/jpeg",0.92));
   if(!jpeg||current!==stream)return;
-  if(page==="setup" && performance.now()-lastPreview>420){
-    lastPreview=performance.now();
-    if(previewURL)URL.revokeObjectURL(previewURL);
-    $("reference").src=previewURL=URL.createObjectURL(jpeg);
-    $("reference").hidden=false; $("noPreview").hidden=true;
-  }
-  const result=await api("frame",jpeg,"image/jpeg");
+  pendingFrame=api("frame",jpeg,"image/jpeg");
+  const result=await pendingFrame;
   if(current===stream) {
     lastUpload=captured;
     frameError="";
@@ -255,26 +249,34 @@ async function closeCam(){
   const old=stream, oldWrist=wrist;
   stream=wrist=null;
   invalidateFeed();
-  if(page==="setup"){video.classList.remove("previewVideo");overlay.before(video);}
+  moveVideo();
   if(old && (state?.running))void stop();
   if(oldWrist)oldWrist.close();else old?.getTracks().forEach(t=>t.stop());
   video.srcObject=null;
   $("standby").hidden=false; $("camrow").hidden=true; $("setupCam").textContent="Start camera";
-  $("camstate").textContent="Camera off"; $("resolution").textContent="";
-  $("cameras").disabled=false;$("reference").hidden=true;$("noPreview").hidden=false;
+  $("camstate").textContent="Camera off";
+  $("cameras").disabled=false;
+  if(!old&&!oldWrist)return;
+  // Retire the last upload before invalidating the server's camera source.
+  if(pendingFrame)await pendingFrame.catch(()=>{});
+  if(stream||wrist)return;
+  try {
+    const response=await fetch("/api/frame",{method:"DELETE",headers:{"X-LabAgent":"1"},keepalive:true});
+    if(!response.ok)throw Error();
+  } catch {
+    $("camstate").textContent="Camera closed locally · Server disconnect unconfirmed";
+  }
 }
 click("openCam",openCam);click("closeCam",closeCam);
 click("setupCam",async()=>{
   if(stream||wrist)return closeCam();
-  $("preview").prepend(video);video.classList.add("previewVideo");
-  try{await openCam();}finally{if(!stream)moveVideo();}
+  await openCam();
 });
 function moveVideo(){
   if(page==="setup" && stream){
-    if(video.parentNode!==$("preview"))$("preview").prepend(video);
-    video.classList.add("previewVideo");
+    if(video.parentNode!==$("reference"))$("reference").prepend(video);
   }else if(video.nextElementSibling!==overlay){
-    overlay.before(video);video.classList.remove("previewVideo");
+    overlay.before(video);
   }
 }
 function paintViews(ctx){

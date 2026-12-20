@@ -155,7 +155,7 @@ def create_app(root: Path):
 
     @app.exception_handler(ArmError)
     @app.exception_handler(ValueError)
-    async def refuse(request, exc):
+    async def refuse(_request, exc):
         return JSONResponse({"detail": str(exc)}, 409)
 
     @app.get("/api/state")
@@ -308,6 +308,11 @@ def create_app(root: Path):
             media_type="image/jpeg",
             headers={"X-Phone-Seq": str(info["seq"]), "X-Phone-Age-Ms": str(info["age_ms"])},
         )
+
+    @app.delete("/api/frame")
+    async def close_camera():
+        await app.state.bench.close_camera()
+        return {"closed": True}
 
     @app.post("/api/frame")
     async def frame(request: Request):

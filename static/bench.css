@@ -177,9 +177,9 @@ input:not([type=checkbox]),select{border:1px solid #cbd7e2;border-radius:8px;bac
 label select,label input[type=number]{display:block;margin-top:6px;width:100%}
 input[type=checkbox]{accent-color:var(--blue);width:17px;height:17px;vertical-align:middle;margin:0 6px 0 0}
 #preview{color:#aec5da;display:grid;place-items:center;min-height:140px;background:#152b40;border-radius:9px;overflow:hidden;margin-bottom:14px}
-#preview img{width:100%;display:block}
-#preview .previewVideo{display:block;width:100%}
-#preview:has(video) img,#preview:has(video) span{display:none}
+#reference{width:100%}
+#reference video{display:block;width:100%}
+#reference:empty,#reference:has(video) + #noPreview{display:none}
 #poses{list-style:none;padding:0;margin-bottom:18px}
 #poses li{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:13px}
 #poses li.next{background:#edf3ff;border-radius:8px;color:var(--blue)}

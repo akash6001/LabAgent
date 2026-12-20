@@ -91,13 +91,16 @@ async def test_browser_gap_uses_acquisition_time_and_rejects_replayed_frame(feed
     bench.ingest.assert_awaited_once()
 
 
-async def test_restart_can_restore_wrist_view_during_stop_without_overriding_usb(feed):
+async def test_recovery_requires_connected_wrist_and_never_overrides_off_or_usb(feed):
     from unittest.mock import AsyncMock
 
     bench = feed.bench
     bench.input, bench.camera, bench.latched = None, None, True
     bench.sighted = 0
     bench.ingest = AsyncMock()
+    assert not await feed.camera.refresh_wrist()
+    assert not feed.requests
+    bench.input = "wrist"
     assert await feed.camera.refresh_wrist()
     assert bench.latched
     bench.input = "usb"

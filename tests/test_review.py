@@ -163,7 +163,7 @@ async def test_stop_during_native_motion(rig):
     release.set()
     assert "error" in await task
     rig.native.stop.assert_awaited_once()
-    assert rig.latched and not rig.native_running
+    assert rig.latched and rig._controller is None
 
 
 async def test_lost_admission_is_never_replayed_on_reconnect(rig, tmp_path):
@@ -214,7 +214,7 @@ async def test_voice_inspection_uses_only_a_paired_phone_and_keeps_original_evid
     single = AsyncMock(return_value="Only the wrist view is available.")
     monkeypatch.setattr("labagent.bench.describe", single)
     assert (await rig.voice("inspect_camera", {}))["views"] == ["wrist"]
-    single.assert_awaited_once_with(b"new wrist")
+    single.assert_awaited_once_with(b"new wrist", phone=None)
     rig.native.execute.assert_not_awaited()
 
 
