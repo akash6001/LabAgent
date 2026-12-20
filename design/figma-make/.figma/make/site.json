@@ -1,0 +1,10 @@
+{
+  "description": "Monitor and simulate precision robotic liquid-transfer procedures with interactive 3D controls, live camera views, progress tracking, and volume settings.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
