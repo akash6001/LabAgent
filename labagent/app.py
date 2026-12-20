@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import tags as tagmod
-from .arm import ArmError
+from .arm import ArmError, check_state, connection
 from .auto import Auto
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -43,17 +43,66 @@ def create_app(root: Path, *, sim: bool | None = None):
 
         auto = Auto(root, RuaRobot)
 
+    async def monitor():
+        nonlocal arm_status
+        import numpy as np
+
+        from .robot import Pose
+
+        while True:
+            try:
+                async with connection() as (_, arm, identity, _):
+                    while True:
+                        async with asyncio.timeout(1):
+                            s = await arm.state()
+                        check_state(s)
+                        if not auto.busy:
+                            auto.pose = Pose(
+                                np.array(s.tool.position, float),
+                                list(s.tool.quaternion),
+                                list(s.measured_joints),
+                                s.gripper_opening,
+                            )
+                        arm_status = f"{identity['arm']} · {s.mode}"
+                        await asyncio.sleep(0.25)
+            except ArmError, TimeoutError:
+                if not auto.busy:
+                    auto.pose = None
+                arm_status = "Waiting for fresh arm feedback"
+
+                await asyncio.sleep(1)
+
+    # Hardware starts locked, including after a restart. Reset never starts a task.
+    locked = not sim
+    stopping = False
+    arm_status = "Connecting to RUA" if not sim else None
+
+    def status():
+        return auto.state() | {
+            "sim": sim,
+            "locked": locked,
+            "stopping": stopping,
+            "arm_status": arm_status,
+        }
+
+    def require_unlocked():
+        if locked or stopping:
+            raise ValueError("Software stop engaged. Inspect the workspace before clearing it.")
+
     @asynccontextmanager
     async def lifespan(app):
         os.umask(0o077)
         load_dotenv(PROJECT / ".env", interpolate=False)
         load_dotenv(root / "robot.env", interpolate=False)
+        load_dotenv(PROJECT / ".labagent/robot.env", interpolate=False)
         feeder = None
         if world is not None:
             from .sim import feed
 
             feeder = asyncio.create_task(feed(auto, world))
             auto.pose = await robot.read()
+        else:
+            feeder = asyncio.create_task(monitor())
         try:
             yield
         finally:
@@ -96,7 +145,7 @@ def create_app(root: Path, *, sim: bool | None = None):
     @app.get("/api/state")
     async def state():
         view = await asyncio.to_thread(auto.view_state)
-        return auto.state() | {"view": view, "sim": world is not None}
+        return status() | {"view": view}
 
     @app.post("/api/phone-frame")
     async def phone_upload(request: Request):
@@ -113,27 +162,60 @@ def create_app(root: Path, *, sim: bool | None = None):
             auto.phone.jpeg, media_type="image/jpeg", headers={"X-Phone-Seq": str(info["seq"])}
         )
 
+    @app.post("/api/home/save")
+    async def save_home():
+        require_unlocked()
+        auto.home_task(save=True)
+        return status()
+
+    @app.post("/api/home/return")
+    async def return_home():
+        require_unlocked()
+        auto.home_task(save=False)
+        return status()
+
     @app.post("/api/calibrate")
     async def calibrate():
+        require_unlocked()
         auto.calibrate()
-        return auto.state()
+        return status()
 
     @app.post("/api/start")
     async def start(body: Start):
+        require_unlocked()
         auto.start(body.preset, body.target_ml)
-        return auto.state()
+        return status()
 
     @app.post("/api/continue")
     async def proceed():
+        require_unlocked()
         auto.confirm()
-        return auto.state()
+        return status()
 
     @app.post("/api/stop")
     async def stop():
-        error = await auto.stop()
+        nonlocal locked, stopping
+        if stopping:
+            raise ValueError("Stop already in progress.")
+        locked = not sim
+        stopping = True
+        try:
+            error = await auto.stop()
+        finally:
+            stopping = False
         if error:
             raise ArmError(error)
-        return auto.state()
+        return status()
+
+    @app.post("/api/reset")
+    async def reset():
+        nonlocal locked
+        if stopping or auto.busy or not locked:
+            raise ValueError("Reset is only available after a software stop with no active task.")
+        locked = False
+        auto.mode = "idle"
+        auto.message = "Software stop cleared. No task resumed."
+        return status()
 
     @app.get("/tags.svg")
     async def tag_sheet():
@@ -144,4 +226,6 @@ def create_app(root: Path, *, sim: bool | None = None):
     return app
 
 
-app = create_app(PROJECT / ".labagent")
+app = create_app(
+    PROJECT / ".labagent" / ("simulation" if os.getenv("LABAGENT_SIM") == "1" else "hardware")
+)

@@ -93,3 +93,7 @@ footer a {color:var(--muted)}
   .readings {grid-template-columns:repeat(2,minmax(0,1fr))}
   aside {padding:18px 3vw}
 }
+
+.homeButtons { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+#homePosition { text-align:right; font-variant-numeric:tabular-nums }
+#homeFeedback { line-height:1.4; margin:0 }

@@ -32,15 +32,25 @@ async function openCamera() {
   listDevices();
 }
 
-async function loop() {
-  while (running) {
+let generation = 0, upload = null;
+
+async function loop(session) {
+  while (running && session === generation) {
     const t0 = performance.now();
     if (video.videoWidth) {
-      canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+      }
       canvas.getContext("2d").drawImage(video, 0, 0);
       const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+      if (!running || session !== generation) return;
+      const controller = new AbortController();
+      upload = controller;
+      // Never queue old camera images behind a stalled request.
+      const timer = setTimeout(() => controller.abort(), 1200);
       try {
-        const r = await fetch("/api/frame", { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
+        if (!blob) throw Error("Camera did not supply an image");
+        const r = await fetch("/api/frame", { signal: controller.signal, method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
         if (r.status === 403) { status("Access key missing: open the full address printed by the server (…/send?key=…).", "err"); stop(); return; }
         if (!r.ok) throw new Error("server " + r.status);
         const j = await r.json();
@@ -53,8 +63,13 @@ async function loop() {
             (j.streams.length ? "" : "  (the server isn't using the browser camera: start it with --phone)"), j.streams.length ? "ok" : "err");
         }
       } catch (e) {
-        status("can't reach the server: " + e.message + ". Same Wi-Fi? Server still running?", "err");
-        await new Promise((r) => setTimeout(r, 1000));
+        if (!running || session !== generation) return;
+        const reason = controller.signal.aborted ? "Upload timed out" : e.message;
+        status(reason + ". Retrying with a fresh frame…", "err");
+        await new Promise((r) => setTimeout(r, 150));
+      } finally {
+        clearTimeout(timer);
+        if (upload === controller) upload = null;
       }
     }
     const wait = 1000 / Number($("fps").value) - (performance.now() - t0);
@@ -66,10 +81,13 @@ async function start() {
   try {
     status("opening camera…");
     await openCamera();
+    if (running) return;
     running = true;
+    const session = ++generation;
+    sent = 0; tCount = performance.now();
     $("start").textContent = "Stop"; $("start").className = "stop";
     try { wake = await navigator.wakeLock?.request("screen"); } catch (e) { /* optional */ }
-    loop();
+    loop(session);
   } catch (e) {
     status("camera error: " + e.message + (e.name === "NotAllowedError" ? " (allow camera access for this page)" : ""), "err");
   }
@@ -77,6 +95,8 @@ async function start() {
 
 function stop() {
   running = false;
+  generation++;
+  upload?.abort();
   if (stream) stream.getTracks().forEach((t) => t.stop());
   stream = null;
   wake?.release?.(); wake = null;

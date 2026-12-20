@@ -19,6 +19,7 @@ from .arm import (
     Arm,
     ArmError,
     _aligned,
+    _check_result,
     _check_wrist_joint,
     _distance,
     _stationary,
@@ -141,8 +142,16 @@ class RuaRobot(Arm):
             result = job.result()
             if result.halt or result.is_error or result.interrupted or result.refusal:
                 raise ArmError(f"RUA did not complete '{label}': {result.text[:240]}")
+            run = result.job_run
+            if run is None:
+                raise ArmError("Missing RUA job result. Inspect the arm before retrying.")
+            _check_result(run, label, run.id)
+            actions = run.steps[0]
+            if len(actions) != 1 or not getattr(actions[0].record, "command_id", None):
+                raise ArmError("Missing a unique RUA command ID. Inspect the arm.")
             after = await _stationary(
                 self.handle,
+                completed_id=actions[0].record.command_id,
                 revision=before.revision,
                 newer_than=int(before.sampled_unix_nano.root),
                 after_gap=True,
@@ -163,7 +172,7 @@ class RuaRobot(Arm):
         if self.tools is not None:
             await self._cancel_jobs()
 
-    async def move_to(self, xyz, label="move", speed=None):
+    async def _preview(self, before, targets):
         from hebbian_rua.client.contract.server_api import (
             PosePreviewCandidate,
             PreviewPose,
@@ -172,36 +181,58 @@ class RuaRobot(Arm):
             QuaternionOrientation,
         )
 
-        before = await self._state()
-        target = [float(v) for v in xyz]
         orientation = QuaternionOrientation(quaternion=before.tool.quaternion)
-        candidate = PosePreviewCandidate(
-            id=str(uuid4()),
-            pose=PreviewPose(position=target, orientation=orientation, max_joint_speed=self.speed),
-        )
-        batch = await self.handle.preview_poses([candidate])
-        if len(batch.results) != 1 or batch.results[0].id != candidate.id:
-            raise ArmError("RUA preview did not match the requested move.")
-        answer = batch.results[0].answer
-        if isinstance(answer, PreviewRefused):
-            raise ArmError(f"RUA refused the move ({answer.reason}). No move sent.")
-        outcome = answer.projection.outcome
-        if (
-            not isinstance(outcome, ProjectedPoseOutcome)
-            or not outcome.within_tolerance
-            or outcome.reason
-        ):
-            raise ArmError(
-                "RUA cannot reach that position with the same gripper orientation. No move sent."
+        candidates = [
+            PosePreviewCandidate(
+                id=str(uuid4()),
+                pose=PreviewPose(
+                    position=list(map(float, target)),
+                    orientation=orientation,
+                    max_joint_speed=self.speed,
+                ),
             )
-        pose = outcome.pose
-        if (
-            not _aligned(pose, before.tool.quaternion, 0.03)
-            or math.dist(pose.position, target) > 0.002
-            or len(pose.joints) != 5
-            or _distance(before.measured_joints, pose.joints) > MAX_JOINT_TRAVEL
-        ):
-            raise ArmError("The previewed move turns the wrist or joints too far. No move sent.")
+            for target in targets
+        ]
+        batch = await self.handle.preview_poses(candidates)
+        answers = {item.id: item.answer for item in batch.results}
+        if len(batch.results) != len(candidates) or set(answers) != {c.id for c in candidates}:
+            raise ArmError("RUA preview did not match the requested moves.")
+        poses = []
+        for candidate, target in zip(candidates, targets, strict=True):
+            answer = answers[candidate.id]
+            if isinstance(answer, PreviewRefused):
+                raise ArmError(f"RUA refused the preview ({answer.reason}). No move sent.")
+            outcome = answer.projection.outcome
+            if (
+                not isinstance(outcome, ProjectedPoseOutcome)
+                or not outcome.within_tolerance
+                or outcome.reason
+            ):
+                poses.append(None)
+                continue
+            pose = outcome.pose
+            valid = (
+                _aligned(pose, before.tool.quaternion, 0.03)
+                and math.dist(pose.position, target) <= 0.002
+                and len(pose.joints) == 5
+                and all(map(math.isfinite, pose.joints))
+                and _distance(before.measured_joints, pose.joints) <= MAX_JOINT_TRAVEL
+            )
+            poses.append(pose if valid else None)
+        return poses
+
+    async def reachable(self, targets):
+        before = await self._state()
+        return [pose is not None for pose in await self._preview(before, targets)]
+
+    async def move_to(self, xyz, label="move", speed=None):
+        before = await self._state()
+        target = list(map(float, xyz))
+        (pose,) = await self._preview(before, [target])
+        if pose is None:
+            raise ArmError(
+                "No verified path with this gripper orientation and joint limits. No move sent."
+            )
         step = _move_step(pose.joints, speed or self.speed)
 
         def arrived(state):

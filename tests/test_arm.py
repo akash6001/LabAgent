@@ -798,3 +798,22 @@ async def test_lift_brakes_and_cancels_specific_running_job_on_monitoring_fault(
     controller.start_job.assert_awaited_once()
     run.cancel.assert_awaited_once()
     assert cleaned.is_set()
+
+
+async def test_robot_job_waits_for_matching_hold_without_resending():
+    from labagent.robot import RuaRobot
+
+    robot = RuaRobot()
+    before = lift_state()
+    cached = lift_state()
+    cached.mode = "moving"
+    cached.active_command = SimpleNamespace(command_id="lift-command")
+    robot.handle = SimpleNamespace(state=AsyncMock(side_effect=[cached, lifted(), lifted()]))
+    run = completed()
+    run.id = "job"
+    result = SimpleNamespace(halt=False, is_error=False, interrupted=False, refusal=None, job_run=run)
+    robot.tools = SimpleNamespace(execute_one=AsyncMock(return_value=result))
+    after = await robot._run({"gripper_opening": 0.115}, "test", before, lambda _: None)
+    assert after.last_command.command_id == "lift-command"
+    assert robot.handle.state.await_count == 3
+    robot.tools.execute_one.assert_awaited_once()

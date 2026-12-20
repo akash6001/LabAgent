@@ -31,6 +31,19 @@
 </div>
 </section>
 <aside>
+<div class="card" id="hardware" hidden>
+<strong id="armStatus"></strong>
+<p id="lockNote" hidden>Software stop engaged. Inspect the arm and workspace before clearing it. No task will resume.</p>
+<button id="reset" hidden>Clear software stop</button>
+</div>
+<section class="card">
+<div class="head"><h2>Home position</h2><span class="muted" id="homePosition">Not saved</span></div>
+<div class="homeButtons">
+<button id="saveHome" disabled>Save home</button>
+<button id="returnHome" disabled>Return home</button>
+</div>
+<p id="homeFeedback" role="status" hidden></p>
+</section>
 <div class="prompt" id="prompt" role="alert" hidden>
 <p id="promptText"></p>
 <button id="continue" class="primary" hidden>Continue</button>
@@ -38,7 +51,7 @@
 <section class="card">
 <div class="head"><h2><small>1</small> Calibrate</h2><span id="calState" class="muted">Not calibrated</span></div>
 <ol class="steps" id="calSteps" hidden></ol>
-<button id="calibrate">Start calibration</button>
+<button id="calibrate" disabled>Start calibration</button>
 </section>
 <section class="card">
 <div class="head"><h2><small>2</small> Run</h2></div>
@@ -55,7 +68,7 @@
 </section>
 </aside>
 </main>
-<footer><span>Esc or Stop halts the arm where it is. Keep the physical cutoff within reach.</span><a href="/tags.svg" target="_blank">Print tags ↗</a></footer>
+<footer><span>Esc or Stop requests a halt for the active task on this page. Keep the physical cutoff within reach.</span><a href="/tags.svg" target="_blank">Print tags ↗</a></footer>
 <div id="toast" role="status" hidden></div>
 </body>
 </html>

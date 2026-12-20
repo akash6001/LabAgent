@@ -208,3 +208,121 @@ async def test_api_controls(tmp_path):
         assert (await c.post("/api/stop", headers=LOCAL)).json()["mode"] == "stopped"
         assert (await c.get("/tags.svg")).text.startswith("<svg")
         assert auto.phone.online
+
+
+async def test_local_hardware_stop(tmp_path):
+    # No lifespan, no network, no physical session.
+    api = app.create_app(tmp_path, sim=False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api), base_url="http://localhost"
+    ) as c:
+        assert (await c.get("/api/state")).json()["locked"]
+        for action in ("calibrate", "start", "continue", "home/save", "home/return"):
+            reply = await c.post("/api/" + action, headers=LOCAL, json={"preset": "pour_1_to_2"})
+            assert reply.status_code == 409 and "Software stop" in reply.json()["detail"]
+        assert (await c.post("/api/reset")).status_code == 403
+        state = (await c.post("/api/reset", headers=LOCAL)).json()
+        assert not state["locked"] and not state["busy"] and state["mode"] == "idle"
+        assert (await c.post("/api/stop", headers=LOCAL)).json()["locked"]
+        assert api.state.auto.task is None
+
+
+async def test_slow_camera_is_not_a_missing_tag(tmp_path):
+    auto = Auto(tmp_path, lambda: None)
+    auto.bench["camera_delay_s"] = 0
+    auto.phone.ingest(World().render())
+    with pytest.raises(Halt, match="Slow phone feed"):
+        await auto.observe([16, 18, 19], frames=8, timeout=0.1)
+
+
+async def test_preview_recovers_from_slow_start(tmp_path):
+    auto = Auto(tmp_path, lambda: None)
+    auto.bench["camera_delay_s"] = 0
+    jpeg = World().render()
+
+    async def burst():
+        await asyncio.sleep(0.55)
+        for _ in range(6):
+            auto.phone.ingest(jpeg)
+            await asyncio.sleep(0.065)
+
+    task = asyncio.create_task(burst())
+    try:
+        obs = await asyncio.wait_for(auto.observe([16, 18, 19], 3, 0.5, preview=True), 2)
+        assert set(obs) == {16, 18, 19} and auto.prompt is None
+    finally:
+        task.cancel()
+
+
+async def test_reachable_fallback():
+    from labagent.auto import calibration_points
+
+    class Preview:
+        async def reachable(self, points):
+            return [abs(p[1]) < 0.001 and p[0] < 0.27 for p in points]
+
+    origin = np.array([0.25, 0.0, 0.11])
+    points = await calibration_points(Preview(), origin, 0.025)
+    assert len(points) == 8 and all(await Preview().reachable(points + origin))
+    assert np.linalg.matrix_rank(points) == 2
+    assert np.linalg.norm(points, axis=1).max() <= 0.02501
+    with pytest.raises(Halt, match="Too few"):
+        await calibration_points(Preview(), origin + np.array([0, 0.4, 0]), 0.025)
+
+
+async def test_home_controls(tmp_path):
+    world = World()
+    robot = SimRobot(world)
+    auto = Auto(tmp_path, lambda: robot)
+    home = world.tcp.copy()
+    auto.home_task(True)
+    await finish(auto)
+    assert auto.mode == "done" and not robot.moves
+    auto = Auto(tmp_path, lambda: robot)
+    world.tcp = home + np.array([0, 0, 0.041])
+    opening = world.opening
+    auto.home_task(False)
+    await asyncio.sleep(0.05)
+    assert auto.prompt["action"] and not robot.moves
+    await auto.stop()
+    assert not robot.moves
+    auto.home_task(False)
+    await finish(auto)
+    assert auto.mode == "done" and np.allclose(world.tcp, home)
+    assert world.opening == opening and len(robot.moves) == 3
+    robot.identity = {"arm": "other"}
+    auto.home_task(False)
+    await finish(auto)
+    assert auto.mode == "error" and len(robot.moves) == 3
+
+
+@pytest.mark.parametrize("case", ["recover", "persistent", "arm_change", "missing"])
+async def test_calibration_resample(tmp_path, case):
+    from unittest.mock import AsyncMock
+
+    from labagent.auto import UnsteadyTag
+
+    world = World()
+    robot = SimRobot(world)
+    auto = Auto(tmp_path, lambda: robot)
+    auto.robot = robot
+    pose = await auto.read()
+    tag = auto.detect(world.render())[16]
+    error = UnsteadyTag("jumping")
+    auto.observe = AsyncMock(
+        side_effect=[
+            Halt("lost") if case == "missing" else error,
+            error if case == "persistent" else {16: tag},
+        ]
+    )
+    if case == "arm_change":
+        world.tcp = world.tcp + np.array([0.004, 0, 0])
+    if case == "recover":
+        assert np.allclose(await auto.calibration_sample(pose), tag.position)
+    else:
+        with pytest.raises(
+            Halt, match={"arm_change": "Arm or grip", "persistent": "jumping", "missing": "lost"}[case]
+        ):
+            await auto.calibration_sample(pose)
+    assert auto.observe.await_count == (1 if case in ("arm_change", "missing") else 2)
+    assert not robot.moves

@@ -42,6 +42,10 @@ class Halt(ArmError):
     """Stop the run, hold the arm and tell the operator why."""
 
 
+class UnsteadyTag(Halt):
+    """A full observation window exceeded the position spread limit."""
+
+
 def load_presets(path=PRESETS):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     bench = data["bench"]
@@ -135,12 +139,50 @@ RUN_STEPS = [
 ]
 
 
+async def calibration_points(robot, origin, radius):
+    """Pick seven well-spaced, previewed offsets plus the stationary reference."""
+    standard = radius * np.array(
+        [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [1, 1, 1], [-1, -1, 1]]
+    )
+    if all(await robot.reachable(origin + standard[1:])):
+        return standard
+    radial = np.array([*origin[:2], 0.0])
+    radial /= max(np.linalg.norm(radial), 1e-9)
+    z = np.array([0.0, 0.0, 1.0])
+    axes = [radial, np.array([-radial[1], radial[0], 0.0]), z]
+    directions = [*axes, -radial, -axes[1]]
+    for axis in axes[:2]:
+        for sign in (-1, 1):
+            directions.extend([(sign * axis + z) / math.sqrt(2), (sign * axis + 2 * z) / math.sqrt(5)])
+    pool = np.array([v * radius * f for f in (1.0, 0.55) for v in directions])
+    ok = await robot.reachable(origin + pool)
+    options = list(pool[ok])
+    points = [np.zeros(3)]
+    while options and len(points) < 8:
+        distances = [min(np.linalg.norm(p - q) for q in points) for p in options]
+        i = int(np.argmax(distances))
+        if distances[i] < 0.005:
+            break
+        points.append(options.pop(i))
+    pts = np.array(points)
+    if len(pts) < 8 or np.linalg.svd(pts - pts.mean(0), compute_uv=False)[1] < 0.012:
+        raise Halt(
+            "Too few reachable calibration points. Choose a less extended starting pose and retry."
+        )
+    ordered = [points.pop(0)]
+    while points:
+        ordered.append(points.pop(int(np.argmin([np.linalg.norm(p - ordered[-1]) for p in points]))))
+    return np.array(ordered)
+
+
 class Auto:
     def __init__(self, root: Path, robot_factory, presets_path=PRESETS):
         self.root = root
         self.robot_factory = robot_factory
         self.bench, self.presets = load_presets(presets_path)
         self.phone = Phone()
+        self.home_path = root / "home.json"
+        self.home = json.loads(self.home_path.read_text()) if self.home_path.exists() else None
         self.path = root / "calibration.json"
         self.cal = Calibration(json.loads(self.path.read_text())) if self.path.is_file() else None
         self.task = None
@@ -222,6 +264,7 @@ class Auto:
 
     def state(self):
         return {
+            "home_mm": None if not self.home else (np.array(self.home["xyz"]) * 1000).round(1).tolist(),
             "mode": self.mode,
             "message": self.message,
             "prompt": self.prompt,
@@ -345,7 +388,7 @@ class Auto:
         self.pose = await self.robot.read()
         return self.pose
 
-    async def observe(self, ids, frames=5, timeout=4.0):
+    async def observe(self, ids, frames=5, timeout=4.0, *, preview=False):
         """Median camera position of each tag over fresh frames. Halts on a lost or unsteady tag."""
         ids = list(ids)
         seen, samples = None, {i: [] for i in ids}
@@ -354,22 +397,42 @@ class Auto:
         # the camera delay. The phone bridge adds network latency on top of the capture time.
         fresh_after = time.monotonic() + self.bench["camera_delay_s"]
         end = fresh_after + timeout
-        count = 0
-        while count < frames:
-            if time.monotonic() > end:
+        # Only before the clearance prompt: wait for a full fresh window through
+        # brief network gaps. Never extend post-motion observation deadlines.
+        if preview:
+            end += 8.0
+        window = []
+        while len(window) < frames:
+            now = time.monotonic()
+            if now > end:
                 if not self.phone.online:
-                    raise Halt("Phone camera stopped. Check the phone, then start again.")
-                lost = [i for i in ids if len(samples[i]) < frames // 2 + 1]
-                raise Halt(f"Lost sight of {self._names(lost)}. Check the phone view, then start again.")
+                    raise Halt("Phone feed stalled. Keep the camera page open and check Wi-Fi.")
+                raise Halt(
+                    f"Slow phone feed: {len(window)}/{frames} fresh frames in {timeout:g} seconds. "
+                    "Check Wi-Fi and retry."
+                )
+            if preview:
+                window = [(t, tags) for t, tags in window if now - t <= timeout]
+                if not self.phone.online:
+                    window.clear()
+                self.prompt = {
+                    "text": f"Checking markers: {len(window)}/{frames} fresh frames. "
+                    + ("Keep the phone still." if self.phone.online else "Waiting for phone video."),
+                    "action": None,
+                }
             if self.phone.online and self.phone.seq != seen and self.phone.time >= fresh_after:
                 seen = self.phone.seq
+                stamp = self.phone.time
                 found = await asyncio.to_thread(self.detect, self.phone.jpeg)
-                count += 1
-                for i in ids:
-                    if i in found:
-                        samples[i].append(found[i].position)
-                        angles[i].append(found[i].angle)
+                window.append((stamp, found))
             await asyncio.sleep(0.03)
+        if preview:
+            self.prompt = None
+        for _, found in window:
+            for i in ids:
+                if i in found:
+                    samples[i].append(found[i].position)
+                    angles[i].append(found[i].angle)
         out = {}
         for i in ids:
             if len(samples[i]) < frames // 2 + 1:
@@ -380,12 +443,32 @@ class Auto:
             if self.cal is not None:
                 spread *= np.linalg.norm(self.cal.m, 2)
             if spread > self.bench["max_spread_mm"]:
-                raise Halt(
+                raise UnsteadyTag(
                     f"Readings for {self._names([i])} are jumping ({spread:.0f} mm). "
                     "Hold the phone steady and check the lighting."
                 )
             out[i] = tagmod.Tag(i, np.zeros((4, 2)), med, float(np.median(angles[i])))
         return out
+
+    async def calibration_sample(self, pose):
+        """Only re-sample the camera at a stationary point. Never replay a move."""
+        for attempt in range(2):
+            try:
+                tag = (await self.observe([self.gripper], frames=6))[self.gripper]
+            except UnsteadyTag as exc:
+                if attempt:
+                    raise
+                self.say(f"{exc} Rechecking at the same position.")
+                tag = None
+            now = await self.read()
+            if (
+                np.linalg.norm(now.xyz - pose.xyz) > 0.002
+                or max(abs(a - b) for a, b in zip(now.joints, pose.joints, strict=True)) > 0.015
+                or abs(now.opening - pose.opening) > 0.015
+            ):
+                raise Halt("Arm or grip changed during camera sampling. Inspect the arm.")
+            if tag is not None:
+                return tag.position
 
     def _names(self, ids):
         def name(i):
@@ -497,6 +580,84 @@ class Auto:
         self._close_runlog("stopped")
         return error
 
+    def home_task(self, save):
+        if self.busy:
+            raise ValueError("Wait for the active task to finish.")
+        if not save and (not self.home or self.held is not None):
+            raise ValueError("A saved home and empty gripper are required.")
+        self.preset = None
+        self.sent = []
+        self._launch("saving" if save else "homing", self._home_task(save), [])
+
+    async def _home_task(self, save):
+        self.say("Reading the stationary arm." if save else "Checking the route home.")
+        async with self.robot_factory() as robot:
+            self.robot = robot
+            try:
+                pose = await self.read()
+                if save:
+                    data = {
+                        "identity": robot.identity,
+                        "xyz": pose.xyz.tolist(),
+                        "orientation": pose.quaternion,
+                    }
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    tmp = self.home_path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(data))
+                    tmp.replace(self.home_path)
+                    self.home = data
+                    self.say("Home saved. No movement requested.")
+                else:
+                    await self._return_home(pose)
+                self.mode = "done"
+            finally:
+                self.robot = None
+
+    async def _return_home(self, pose):
+        if self.robot.identity != self.home["identity"]:
+            raise Halt("Home belongs to a different arm. Save a new home.")
+        goal = np.asarray(self.home["xyz"], float)
+        orientation = self.home["orientation"]
+
+        def check_orientation(current):
+            if not abs(math.sumprod(current.quaternion, orientation)) >= math.cos(0.03 / 2):
+                raise Halt("Gripper orientation differs from home. No automatic wrist rotation.")
+
+        check_orientation(pose)
+        distance = float(np.linalg.norm(goal - pose.xyz))
+        if not 0 <= distance <= 0.4:
+            raise Halt("Home is outside the 400 mm travel limit.")
+        if distance <= 0.002:
+            self.say("Already at home.")
+            return
+        cap = min(25, self.bench["max_step_mm"]) / 1000
+        path = np.linspace(pose.xyz, goal, math.ceil(distance / (cap * 0.8)) + 1)[1:]
+        if not all(await self.robot.reachable(path)):
+            raise Halt("RUA could not verify the route home. No movement sent.")
+        await self._wait(
+            f"Return {distance * 1000:.0f} mm to home. Confirm the jaws are empty and the entire path is clear. "
+            "The gripper opening will stay unchanged.",
+            "Path clear, return home",
+        )
+        previous = pose.xyz
+        self.say("Returning home.")
+        for point in path:
+            current = await self.read()
+            check_orientation(current)
+            if (
+                np.linalg.norm(current.xyz - previous) > 0.005
+                or np.linalg.norm(current.xyz - point) > cap
+                or abs(current.opening - pose.opening) > 0.03
+            ):
+                raise Halt("Arm changed during return. Inspect the workspace.")
+            await self._move_to(point, "return home", self.bench["slow_speed_rad_s"])
+            previous = point
+        final = await self.read()
+        check_orientation(final)
+        if np.linalg.norm(final.xyz - goal) > 0.005:
+            raise Halt("Home position was not reached.")
+        self.say("At home.")
+
     # ---------- calibration ----------
     def calibrate(self):
         self.preset = None
@@ -546,7 +707,7 @@ class Auto:
                 }
                 await asyncio.sleep(0.3)
             self.prompt = None
-            seen = await self.observe(need, frames=8)
+            seen = await self.observe(need, frames=8, preview=True)
             upright = {str(i): round(seen[i].angle, 2) for i in sources}
             self._step("tags", "done")
 
@@ -559,25 +720,20 @@ class Auto:
             self._step("clear", "done")
 
             self._step("measure", "active")
-            await self._grip(b["gripper_open"], "open gripper")
             start = (await self.read()).xyz
-            d = b["calibration_move_mm"] / 1000
-            offsets = [
-                (0, 0, 0),
-                (d, 0, 0),
-                (-d, 0, 0),
-                (0, d, 0),
-                (0, -d, 0),
-                (0, 0, d),
-                (d, d, d),
-                (-d, -d, d),
-            ]
+            self.say("Previewing reachable calibration points.")
+            offsets = await calibration_points(
+                self.robot, start, min(25, b["calibration_move_mm"]) / 1000
+            )
+            if np.linalg.norm((await self.read()).xyz - start) > 0.002:
+                raise Halt("Arm moved during preview. Check the workspace and retry.")
+            await self._grip(b["gripper_open"], "open gripper")
             cam, arm = [], []
             for n, off in enumerate(offsets, 1):
                 self.say(f"Calibration move {n} of {len(offsets)}")
                 await self.move(start + np.array(off), f"calibration move {n}")
                 pose = await self.read()
-                cam.append((await self.observe([self.gripper], frames=6))[self.gripper].position)
+                cam.append(await self.calibration_sample(pose))
                 arm.append(pose.xyz)
             await self.move(start, "back to start")
             s, r, _, rms = tagmod.umeyama(cam, arm)

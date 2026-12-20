@@ -27,13 +27,18 @@ async function act(path, body) {
 // Stop: always visible, always enabled, also on Esc from anywhere on the page.
 async function stop() {
   $("stop").classList.add("pressed");
-  try { render(await api("stop", {})); toast("Stopped. The arm holds where it is."); }
+  try { render(await api("stop", {})); toast("Stop requested. Check the arm in person."); }
   catch (e) { toast(e.message + " Use the physical cutoff."); }
   finally { setTimeout(() => $("stop").classList.remove("pressed"), 300); }
 }
 $("stop").onclick = stop;
+$("reset").onclick = () => act("reset");
 document.addEventListener("keydown", e => { if (e.key === "Escape") stop(); });
 
+$("saveHome").onclick = () => {
+  if (!state?.home_mm || confirm("Replace home with the current arm position?")) act("home/save");
+};
+$("returnHome").onclick = () => act("home/return");
 $("calibrate").onclick = () => act("calibrate");
 $("continue").onclick = () => act("continue");
 $("start").onclick = () => {
@@ -43,7 +48,7 @@ $("start").onclick = () => {
   act("start", {preset: selected, target_ml: ml});
 };
 
-const LABELS = {idle: "Ready", calibrating: "Calibrating", running: "Running", stopped: "Stopped",
+const LABELS = {saving:"Saving", homing:"Return home", idle: "Ready", calibrating: "Calibrating", running: "Running", stopped: "Stopped",
   done: "Done", error: "Needs attention"};
 
 function steps(list, el) {
@@ -67,9 +72,23 @@ function deg(v) { return v == null ? "—" : (Math.abs(v) < 0.5 ? "0" : (v > 0 ?
 function render(s) {
   state = s;
   const busy = s.busy;
-  $("mode").textContent = LABELS[s.mode] || s.mode;
-  $("mode").className = "pill " + s.mode;
-  $("message").textContent = s.message;
+  const locked = Boolean(s.locked || s.stopping);
+  if (typeof s.sim === "boolean") {
+    document.title = s.sim ? "LabAgent · Simulation" : "LabAgent · Real arm";
+  }
+  $("hardware").hidden = !s.arm_status;
+  $("armStatus").textContent = s.arm_status ? "Real arm · " + s.arm_status : "";
+  $("lockNote").hidden = $("reset").hidden = !locked;
+  $("reset").disabled = busy || s.stopping;
+  $("homePosition").textContent = s.home_mm ? "XYZ " + s.home_mm.join(", ") + " mm" : "Not saved";
+  $("saveHome").disabled = locked || busy || !s.arm;
+  $("returnHome").disabled = locked || busy || !s.home_mm || !s.arm;
+  $("homeFeedback").hidden = locked || !["saving","homing","error","done"].includes(s.mode) || !!s.steps.length;
+  $("homeFeedback").textContent = s.message;
+  $("continue").disabled = locked;
+  $("mode").textContent = locked ? "Locked" : LABELS[s.mode] || s.mode;
+  $("mode").className = "pill " + (locked ? "stopped" : s.mode);
+  $("message").textContent = locked ? "" : s.message;
   $("log").replaceChildren(...s.log.slice(-5).reverse().map(l => {
     const li = document.createElement("li");
     const t = document.createElement("time"); t.textContent = l.t;
@@ -87,7 +106,7 @@ function render(s) {
   $("calState").textContent = cal ? `Calibrated ${cal.when.slice(11)} · ±${cal.residual_mm} mm` : "Not calibrated";
   $("calState").classList.toggle("ok", !!cal);
   $("calibrate").textContent = cal ? "Recalibrate" : "Start calibration";
-  $("calibrate").disabled = busy;
+  $("calibrate").disabled = busy || locked;
   steps(s.mode === "calibrating" || (!s.preset && s.steps.length) ? s.steps : [], $("calSteps"));
   // Modes
   if (!selected && s.presets.length) selected = s.presets[0].id;
@@ -111,7 +130,7 @@ function render(s) {
     $("targetLabel").textContent = `Fill cylinder ${n} to`;
   }
   $("targetMl").disabled = busy;
-  $("start").disabled = busy || !cal || !s.phone.online || !selected;
+  $("start").disabled = busy || locked || !cal || !s.phone.online || !selected;
   $("start").title = !cal ? "Calibrate first" : !s.phone.online ? "Waiting for the phone camera" : "";
   steps(s.preset && s.mode !== "calibrating" ? s.steps : [], $("runSteps"));
   // Readings
@@ -123,7 +142,7 @@ function render(s) {
     const v = r[cyl[k]];
     $("gap" + n).textContent = v ? mm(v.distance_mm) : "—";
     const l = lv[cyl[k]];
-    $("level" + n).textContent = !l ? "—" : l.ml == null ? "empty" : l.ml.toFixed(1) + " mL";
+    $("level" + n).textContent = !l ? "—" : l.ml == null ? "Unclear" : l.ml.toFixed(1) + " mL";
   });
   $("sentBox").hidden = !s.sent?.length;
   $("sent").replaceChildren(...(s.sent || []).slice().reverse().slice(0, 6).map(t => {
@@ -149,8 +168,16 @@ async function frame() {
     if (seq === lastSeq) return;
     bitmap = await createImageBitmap(await r.blob());
     const c = $("phone");
-    if (c.width !== bitmap.width || c.height !== bitmap.height) { c.width = bitmap.width; c.height = bitmap.height; }
-    c.getContext("2d").drawImage(bitmap, 0, 0);
+    // Side-mounted phone. Keep the original camera coordinates for calibration.
+    const sideways = bitmap.height > bitmap.width;
+    const w = sideways ? bitmap.height : bitmap.width;
+    const h = sideways ? bitmap.width : bitmap.height;
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const ctx = c.getContext("2d");
+    ctx.save();
+    if (sideways) ctx.setTransform(0, -1, 1, 0, 0, h);
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.restore();
     lastSeq = seq;
   } catch { /* next tick */ }
   finally { bitmap?.close(); frameBusy = false; }
@@ -163,20 +190,28 @@ function paint() {
   if (o.width !== c.width || o.height !== c.height) { o.width = c.width; o.height = c.height; }
   const ctx = o.getContext("2d");
   ctx.clearRect(0, 0, o.width, o.height);
-  if (!v?.online || !v.tags || v.size[0] !== o.width) return;
+  if (!v?.online || !v.tags) return;
+  const [w, h] = v.size;
+  if (Math.max(w, h) !== o.width || Math.min(w, h) !== o.height) return;
+  const point = ([x, y]) => h > w ? [y, w - x] : [x, y];
   const rect = o.getBoundingClientRect();
   const ui = rect.width ? Math.max(1, o.width / rect.width) : 1;
   ctx.lineWidth = 2.5 * ui; ctx.font = `600 ${14 * ui}px InterTight, system-ui, sans-serif`;
+  const cylinders = v.tags.filter(t => t.name !== "Gripper")
+    .sort((a, b) => point(a.corners[0])[0] - point(b.corners[0])[0]);
+  const right = cylinders.length === 2 ? cylinders[1] : null;
   for (const [id, l] of Object.entries(v.levels || {})) {
     ctx.strokeStyle = "#ffcb85"; ctx.setLineDash([6 * ui, 4 * ui]); ctx.beginPath();
-    l.quad.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    l.quad.map(point).forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
     ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
     if (l.line) {
-      const [[x1, y1], [x2, y2]] = l.line;
+      const [[x1, y1], [x2, y2]] = l.line.map(point);
       ctx.strokeStyle = "#7fd4ff"; ctx.lineWidth = 3 * ui;
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.lineWidth = 2.5 * ui;
       const text = l.ml.toFixed(1) + " mL";
-      const tx = Math.min(x1, x2) - ctx.measureText(text).width - 10 * ui;
+      const onRight = right && Math.abs(point(right.corners[0])[0] - x1) <
+        Math.abs(point(cylinders[0].corners[0])[0] - x1);
+      const tx = onRight ? Math.max(x1, x2) + 10 * ui : Math.min(x1, x2) - ctx.measureText(text).width - 10 * ui;
       ctx.lineWidth = 4 * ui; ctx.strokeStyle = "#000c"; ctx.strokeText(text, tx, y1 + 5 * ui);
       ctx.fillStyle = "#7fd4ff"; ctx.fillText(text, tx, y1 + 5 * ui); ctx.lineWidth = 2.5 * ui;
     }
@@ -184,10 +219,11 @@ function paint() {
   for (const t of v.tags) {
     const col = COLORS[t.name] || "#7fd4ff";
     ctx.strokeStyle = col; ctx.beginPath();
-    t.corners.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    t.corners.map(point).forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
     ctx.closePath(); ctx.stroke();
-    const [x, y] = t.corners[0];
+    const [anchor, y] = point(t.corners[0]);
     const text = t.name + (t.tilt != null && t.name !== "Gripper" ? ` · ${deg(t.tilt)}` : "");
+    const x = right && t === cylinders[0] ? anchor - ctx.measureText(text).width + 10 * ui : anchor;
     ctx.lineWidth = 4 * ui; ctx.strokeStyle = "#000c"; ctx.strokeText(text, x, y - 8 * ui);
     ctx.fillStyle = col; ctx.fillText(text, x, y - 8 * ui); ctx.lineWidth = 2.5 * ui;
   }

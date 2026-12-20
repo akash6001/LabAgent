@@ -137,6 +137,7 @@ class World:
 
 class SimRobot:
     def __init__(self, world: World, delay=0.0):
+        self.identity = {"arm": "simulation"}
         self.world = world
         self.delay = delay
         self.moves = []
@@ -158,6 +159,9 @@ class SimRobot:
     async def read(self):
         w = self.world
         return Pose(w.tcp.copy(), [0, 0, 0, 1], [0, 0, 0, 0, w.roll], w.opening)
+
+    async def reachable(self, targets):
+        return [p[2] >= 0.01 and np.linalg.norm(p[:2]) <= 0.45 for p in targets]
 
     async def move_to(self, xyz, label="move", speed=None):
         await self._wait()

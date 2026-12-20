@@ -384,7 +384,7 @@ async def _stationary(
                         # Job results and state arrive over separate transports. The controller's
                         # completion clock need not match the server's sample receipt clock.
                         if state.active_command and state.active_command.command_id != completed_id:
-                            raise ArmError("Another command is active after the lift.")
+                            raise ArmError("Another command is active after the completed job.")
                         if (
                             state.mode == "moving"
                             or state.active_command
@@ -424,7 +424,7 @@ async def _stationary(
                 await asyncio.sleep(0.05)
     except TimeoutError as exc:
         if completed_id is not None:
-            raise ArmError("No fresh hold confirmed after the lift. Inspect the arm.") from exc
+            raise ArmError("No fresh hold confirmed after the completed job. Inspect the arm.") from exc
         raise ArmError("Stale feedback persisted. Check the arm and RUA controller connection.") from exc
 
 
