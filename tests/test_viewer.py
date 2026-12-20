@@ -265,6 +265,20 @@ async def test_already_configured_viewer_never_receives_key(rig, monkeypatch):
     assert all("x-model-api-key" not in r.headers for r in rig.http)
 
 
+async def test_lift_with_both_references(rig, monkeypatch):
+    pose = b"\xff\xd8\xffpose\xff\xd9"
+    monkeypatch.setattr(viewer.pose_reference, "snapshot", AsyncMock(return_value=pose))
+    await rig.client.task(
+        IDENTITY, lambda: None, instruction="Lift it up", phone_frame=lambda: (PHONE, 3.2)
+    )
+    [post] = [r for r in rig.http if r.method == "POST"]
+    payload = json.loads(post.content)
+    assert [base64.b64decode(i["jpegBase64"]) for i in payload["promptImages"]] == [PHONE, pose]
+    assert payload["cameras"] == [CAMERA]
+    assert rig.current["request"]["attachmentFilenames"] == ["phone-reference.jpg", "arm-3d.jpg"]
+    assert "Lift it up" in payload["task"] and "3D and top views" in payload["task"]
+
+
 @pytest.mark.parametrize(
     "failure",
     [

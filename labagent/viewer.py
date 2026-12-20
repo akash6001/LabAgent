@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from . import pose_reference
 from .arm import (
     LIFT_SPEED,
     TOLERANCE,
@@ -362,7 +363,7 @@ class _ViewerRun:
         self.run_id = run["id"]
         return run
 
-    async def submit(self, headers, check, phone_frame):
+    async def submit(self, headers, check, phone_frame, pose=None):
         # The event loop can service a stop before this scheduled task starts.
         try:
             check()
@@ -393,6 +394,20 @@ class _ViewerRun:
                 ]
                 # RunManager strips image data and stores only the attachment names.
                 self.history_request["attachmentFilenames"] = [filename]
+                check()
+            if pose:
+                filename = "arm-3d.jpg"
+                payload.setdefault("promptImages", []).append(
+                    {"filename": filename, "jpegBase64": base64.b64encode(pose).decode("ascii")}
+                )
+                self.history_request.setdefault("attachmentFilenames", []).append(filename)
+                self.history_request["task"] += (
+                    " The last attachment shows measured initial 3D and top views in the arm base frame."
+                    " Use the TCP position, axes and wrist roll to plan. For a lift increase Z while"
+                    " preserving grip and orientation unless directed otherwise. Update from observe_robot"
+                    " after motion. The schematic cannot establish grip, objects or clearance."
+                )
+                payload["task"] = self.history_request["task"]
                 check()
         except ArmError:
             self.ended = True
@@ -474,6 +489,7 @@ class _ViewerRun:
                 if not key:
                     raise ViewerRefused("Configure OPENAI_API_KEY on the backend for the RUA viewer.")
                 headers["X-Model-Api-Key"] = key
+            pose = await pose_reference.snapshot(client, start) if self.kind == "task" else None
             await _check_frame(self.http, camera)
             # A just-arrived wrist image may precede the next phone upload.
             # Wait for a pair before the last pose check, never retry a POST.
@@ -506,7 +522,7 @@ class _ViewerRun:
                 },
             }
             check()
-            self.admission = asyncio.create_task(self.submit(headers, check, phone_frame))
+            self.admission = asyncio.create_task(self.submit(headers, check, phone_frame, pose))
             run = await asyncio.shield(self.admission)
             next_check = time.monotonic() + 1
             closing_pose = None
