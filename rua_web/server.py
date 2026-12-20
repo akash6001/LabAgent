@@ -10,7 +10,8 @@ which can't see the beaker once it is grabbed).
     python rua_web/server.py --cam demo.mp4      # a video/image file instead of a camera
 
 Standard library HTTP server + OpenCV + numpy + PyYAML. MuJoCo optional. Every part that is
-missing (camera, MuJoCo, calibration, SDK) shows a placeholder instead of stopping the server.
+missing (camera, MuJoCo, SDK) shows a placeholder instead of stopping the server. No camera calibration
+is needed: the RUA does the picking itself; this page only watches (tags, tilt, liquid level).
 """
 import argparse
 import csv
@@ -35,12 +36,12 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 for _d in (HERE.parent / "camera_calibration", HERE.parent):      # repo layout / local layout
-    if (_d / "vision.py").is_file():
+    if (_d / "vision.py").is_file():      # shared helpers: ArUco detector, camera reader, sdk_bridge
         sys.path.insert(0, str(_d))
-        CALIB_DIR = _d
+        HELPERS_DIR = _d
         break
 else:
-    sys.exit("can't find vision.py (expected in ../camera_calibration or ..)")
+    sys.exit("can't find vision.py / sdk_bridge.py (expected in ../camera_calibration or ..)")
 sys.path.insert(0, str(HERE))
 
 import level as lv  # noqa: E402
@@ -228,15 +229,9 @@ class Pipeline(threading.Thread):
         self.size = (img.shape[1], img.shape[0])
         raw = vz.detect_aruco(img)
         tags_px = dict(raw)
-        mapped = {}
-        if self.name == "main" and app.vision is not None:
-            try:
-                mapped = {t["id"]: t for t in app.vision.tags(img)}
-            except Exception as e:                      # noqa: BLE001 - e.g. resolution mismatch
-                app.calib_msg = f"vision: {e}"
-        self.tags = [dict(id=i, u=float(q[:, 0].mean()), v=float(q[:, 1].mean()),
-                          x=mapped.get(i, {}).get("x"), y=mapped.get(i, {}).get("y"),
-                          angle_deg=mapped.get(i, {}).get("angle_deg")) for i, q in raw]
+        # tags in image pixels; angle = rotation of the tag's top edge in the picture (deg)
+        self.tags = [dict(id=i, u=round(float(q[:, 0].mean()), 1), v=round(float(q[:, 1].mean()), 1),
+                          angle_deg=round(lv.tag_angle(q), 1) + 0.0) for i, q in raw]
         res = None
         if self.do_level:
             with app.lock:
@@ -252,8 +247,7 @@ class Pipeline(threading.Thread):
             for i, q in raw:
                 qq = (q * s).astype(np.int32)
                 cv2.polylines(view, [qq], True, GREEN, lw + 1, cv2.LINE_AA)
-                t = mapped.get(i)
-                txt = f"id{i}" + (f" ({t['x']:.0f},{t['y']:.0f}) {t['angle_deg']:+.0f}d" if t and t["x"] is not None else "")
+                txt = f"id{i}"
                 put(view, txt, (int(qq[:, 0].min()), max(int(20 * ui), int(qq[:, 1].min() - 8 * ui))), GREEN, 0.5 * ui, lw)
         if res is not None:
             lv.draw(view, res, s, show_level=ov["level"], show_tilt=ov["tilt"], ui=ui)
@@ -290,19 +284,8 @@ class App:
             self.session.update(json.loads(self.session_path.read_text()))
         self.agent = dict(running=False, log=[], connected=None)
         self.stop_msg = ""
-        # calibration (optional)
-        self.vision, self.calib_msg = None, ""
-        if vz.CALIB.is_file():
-            try:
-                self.vision = vz.Vision(source=lambda: self.pipes["main"].frame)
-                sdk_bridge.set_vision(self.vision)
-                if not self.vision.mapped:
-                    self.calib_msg = "no table_map.yaml: tags shown without arm x, y (run table_map.py record)"
-            except Exception as e:                      # noqa: BLE001
-                self.calib_msg = f"calibration not loaded: {e}"
-        else:
-            self.calib_msg = "no calib_cam.yaml: tags shown without arm x, y (run cam_calib.py)"
         sdk_bridge.set_level_source(lambda: self.level)
+        sdk_bridge.set_tags_source(lambda: self.pipes["main"].tags)
         # cameras
         self.pipes = {"main": Pipeline("main", args.cam, self, do_level=args.level_cam is None)}
         if args.level_cam is not None:
@@ -328,12 +311,8 @@ class App:
         self.session_path.write_text(json.dumps(self.session, indent=1))
 
     def sim_beaker(self):
+        """The sim beaker's fill follows the measured level (its position stays fixed)."""
         out = {}
-        tid = self.settings["level"].get("beaker_tag_id")
-        t = next((t for t in self.pipes["main"].tags if t["id"] == tid and t["x"] is not None), None)
-        if t is not None:
-            k = 0.001 if self.vision.unit == "mm" else 1.0
-            out.update(x_m=t["x"] * k, y_m=t["y"] * k)
         if self.level and self.level.get("frac") is not None:
             out["frac"] = self.level["frac"]
         return out
@@ -378,8 +357,6 @@ class App:
             sim=dict(status="off" if sim is None else sim.status,
                      message="started with --no-sim" if sim is None else sim.message,
                      mirroring=bool(sim and sim.mirroring), joint_msg="" if sim is None else sim.joint_msg),
-            calib=dict(loaded=self.vision is not None, mapped=bool(self.vision and self.vision.mapped),
-                       unit=self.vision.unit if self.vision else None, message=self.calib_msg),
             agent=dict(running=self.agent["running"], connected=self.agent["connected"], log=self.agent["log"][-60:]),
             stop_msg=self.stop_msg,
             level=self.level, tags=self.pipes["main"].tags,
@@ -696,8 +673,8 @@ def main():
     ap.add_argument("--https", action="store_true", help="serve HTTPS (self-signed); phones only allow the camera over HTTPS")
     ap.add_argument("--key", default="auto", help="access key when reachable from other computers ('none' = no key)")
     ap.add_argument("--list-cams", action="store_true", help="list camera indexes and exit")
-    ap.add_argument("--width", type=int, default=None, help="camera width (default: calib_cam.yaml's, else 1280)")
-    ap.add_argument("--height", type=int, default=None)
+    ap.add_argument("--width", type=int, default=1280, help="camera width to ask for (index cameras)")
+    ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow other computers (no password! it can move the arm)")
     ap.add_argument("--no-sim", action="store_true", help="don't start MuJoCo")
@@ -718,11 +695,6 @@ def main():
     scheme = "https" if args.https else "http"
     lan = lan_ip() if args.host in ("0.0.0.0", "::") else args.host
     args.base_url = f"{scheme}://{'localhost' if local_only else lan}:{args.port}"
-    if args.width is None:
-        try:
-            _, _, (args.width, args.height) = vz.load_calib(vz.CALIB)
-        except Exception:                               # noqa: BLE001
-            args.width, args.height = 1280, 720
     app = App(args)
     srv = Server((args.host, args.port), make_handler(app))
     if args.https:
@@ -736,7 +708,7 @@ def main():
         print(f"PHONE CAMERA: open  {app.send_url}  on the phone (same Wi-Fi), accept the certificate warning, press Start")
     if args.key:
         print("  (no password apart from that key; anyone with the link can drive the arm: share it only with the team)")
-    print(f"  calibration from {CALIB_DIR}.  Ctrl+C to quit")
+    print(f"  helpers from {HELPERS_DIR}.  Ctrl+C to quit")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -7,13 +7,15 @@ The camera stream is a **laptop or phone camera watching the scene**, not the ar
 The arm's camera is mounted on the arm, so it can't see the beaker once it has been grabbed. It is served by one Python process using the
 standard library's HTTP server, with no Flask and no Node.
 
-Missing pieces don't stop it. With no camera, no MuJoCo, no calibration or no SDK, each pane shows a placeholder
+No camera calibration is needed: the RUA does the picking itself, and this page only watches (tags, tilt, liquid level).
+
+Missing pieces don't stop it. With no camera, no MuJoCo or no SDK, each pane shows a placeholder
 saying what's missing, and a camera that gets plugged in later is picked up automatically within a few seconds.
 
 ## Run it on the RUA computer
 
 ```bash
-cd LabAgent                                   # the repo: rua_web/ next to camera_calibration/
+cd LabAgent                                   # the repo: rua_web/ next to camera_calibration/ (shared helpers)
 python3 -m pip install -r rua_web/requirements.txt
 python3 rua_web/server.py                     # then open http://localhost:8000
 ```
@@ -82,10 +84,7 @@ Enter its id under *Beaker box settings*, then draw the box while the tag is vis
 tilt panel shows the tag's rotation since the box was drawn, and levels taken while tilted more than 4° are flagged as unreliable.
 
 ## Overlays on the camera stream
-- **ArUco tags:** outline and id. Once the camera is calibrated and mapped, they also show the arm-frame x, y and angle
-  (`camera_calibration/README.md`: `cam_calib.py` then `table_map.py record`, with the same `--cam`: an index or
-  the phone app's URL. The browser `/send` mode can't be used for calibration). Calibrate the camera that stays on the stand,
-  at the resolution it streams at. Phones refocus and zoom by themselves; lock focus/exposure in the app if you can.
+- **ArUco tags:** outline and id.
 - **level:** the beaker box (yellow), the detected liquid line (cyan, orange when unreliable) and its ml value.
 - **tilt:** the beaker tag's angle.
 - **plain / stripes:** switches the level detector.
@@ -100,11 +99,10 @@ Everything the SDK provides goes through `camera_calibration/sdk_bridge.py` (sea
 | `run_agent(prompt, context, log)` | the prompt bar | log says "Agent not connected yet" |
 | `stop_arm()` | the **STOP** button | **STOP does nothing to the arm and says so: use the hardware e-stop / power switch** |
 | `get_sdk_frame()` | `--cam sdk` (arm camera; the scene uses a laptop/phone camera instead) | camera pane shows the TODO |
-| `move_tip_to(x, y, z, yaw)` | agent tools (`move_tip_to_tag`) | raises NotImplementedError |
+| `move_tip_to(x, y, z, yaw)` | optional; not used by the UI (the RUA does the picking) | raises NotImplementedError |
 
-`run_agent` gets `context` = the current stage, the beaker level and tilt, and the visible tags. Agent tools can call
-`sdk_bridge.find_tags()`, `locate_tag(id)`, `pixel_to_arm(u, v)` and `measure_level()`. They share the web server's camera,
-so it is opened only once.
+`run_agent` gets `context` = the current stage, the beaker level and tilt, and the visible tags (image pixels).
+Agent tools can call `sdk_bridge.measure_level()` and `sdk_bridge.visible_tags()` for the live results.
 
 ## Files
 | | |

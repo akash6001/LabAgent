@@ -5,16 +5,14 @@ Hebbian RUA SDK was not available when this was written, so the functions
 marked TODO(SDK) below raise NotImplementedError until someone wires them in;
 callers (web UI, agent tools) treat NotImplementedError as "not connected yet".
 
-What the agent's tools can use today (works without the SDK, USB camera via OpenCV):
+What the agent's tools can use from the web UI (no calibration needed; the RUA does the picking):
 
-    from sdk_bridge import find_tags, locate_tag, pixel_to_arm
-    find_tags()            -> [{"id", "x", "y", "angle_deg", "u", "v", ...}, ...]   (arm base frame)
-    locate_tag(3)          -> {"id": 3, "x": ..., "y": ..., "angle_deg": ...} or None
-    pixel_to_arm(u, v)     -> (x, y)
+    from sdk_bridge import measure_level, visible_tags
+    measure_level()        -> {"ml", "ml_smooth", "tilt_deg", "ok", "note", ...} or None
+    visible_tags()         -> [{"id", "u", "v", "angle_deg"}, ...]   (image pixels of the scene camera)
 
-and once the TODOs are filled in:
-
-    move_tip_to_tag(3, z=20)   # look, then move the gripper tip above tag 3
+OPTIONAL, only if the camera is calibrated (cam_calib.py + table_map.py; the web UI doesn't need it):
+    find_tags() / locate_tag(id) -> arm-frame x, y;  pixel_to_arm(u, v);  move_tip_to_tag(id, z)
 
 TODO(SDK) list (search for it):  1 get_sdk_frame   2 move_tip_to   3 get_joint_positions
                                  4 run_agent, stop_arm
@@ -37,8 +35,7 @@ def get_sdk_frame():
     """Return the newest frame of the camera the SDK owns, as a numpy image (H x W x 3 BGR uint8, or H x W gray).
     Only needed with USE_SDK_CAMERA / the web UI's --cam sdk; the scene normally comes from a laptop/phone camera.
 
-    Must be the SAME camera, at the SAME resolution (or the same aspect ratio), as the one
-    calibrated with cam_calib.py. If the SDK gives RGB, convert: frame[:, :, ::-1].
+    If the SDK gives RGB, convert: frame[:, :, ::-1].
     """
     raise NotImplementedError("TODO(SDK): return the SDK's latest camera frame (BGR numpy array)")
 
@@ -76,8 +73,8 @@ def run_agent(prompt, context, log):
     context: dict with the UI's current stage (1-4), stage name, beaker level/tilt and the visible tags,
              so the agent knows what is being tested.
     log(text): call it to show progress lines in the UI's agent log.
-    Return a short final answer (str). The agent's tools can use find_tags(), locate_tag(),
-    pixel_to_arm(), move_tip_to() and measure_level() from this module.
+    Return a short final answer (str). The agent's tools can use measure_level() and visible_tags()
+    from this module (the web UI's live camera results).
     """
     raise NotImplementedError("TODO(SDK): hand the prompt to the agent (teammate's code)")
 
@@ -92,6 +89,7 @@ def stop_arm():
 # ---------------------------------------------------------------------------
 _vision = None
 _level = None        # set by the web UI: callable -> latest beaker level dict
+_tags = None         # set by the web UI: callable -> tags the scene camera sees now
 
 
 def set_vision(v):
@@ -103,6 +101,16 @@ def set_vision(v):
 def set_level_source(fn):
     global _level
     _level = fn
+
+
+def set_tags_source(fn):
+    global _tags
+    _tags = fn
+
+
+def visible_tags():
+    """ArUco tags the web UI's scene camera sees now: [{"id", "u", "v", "angle_deg"}] in image pixels."""
+    return [] if _tags is None else list(_tags())
 
 
 def measure_level():
@@ -118,7 +126,7 @@ def get_vision():
 
 
 def find_tags():
-    """All visible ArUco tags with arm-frame x, y and angle."""
+    """OPTIONAL (needs calib_cam.yaml + table_map.yaml): visible tags with arm-frame x, y and angle."""
     return [{k: t[k] for k in ("id", "x", "y", "angle_deg", "u", "v")} for t in get_vision().tags()]
 
 

@@ -54,7 +54,6 @@ function render(s) {
     chip(`${cam.label} ${cam.status === "ok" ? cam.fps + " fps" : cam.status === "waiting" ? "waiting" : "off"}`,
       cam.status === "ok" ? "ok" : cam.status === "waiting" ? "warn" : "err"),
     chip(`sim ${s.sim.status}`, s.sim.status === "ok" ? "ok" : "warn"),
-    chip(s.calib.mapped ? "table map ✓" : s.calib.loaded ? "calibrated, no table map" : "no calibration", s.calib.mapped ? "ok" : "warn"),
     chip(sdkOk ? "SDK connected" : "SDK: stubs (TODO)", sdkOk ? "ok" : "warn"),
   ].join("");
 
@@ -113,7 +112,6 @@ function render(s) {
   $("sysList").innerHTML =
     Object.entries(s.cams).map(([k, c]) => `<div><b>camera ${k}</b>${esc(c.status)} ${c.size ? c.size.join("×") : ""} ${esc(c.message)}</div>`).join("") +
     `<div><b>simulation</b>${esc(s.sim.status)} ${esc(s.sim.message)}</div>` +
-    `<div><b>calibration</b>${s.calib.loaded ? "loaded" : "missing"}${s.calib.mapped ? ", table map ✓ (" + s.calib.unit + ")" : ""} ${esc(s.calib.message)}</div>` +
     sdkLines.map(([k, v]) => `<div><b>SDK ${k}</b>${esc(v)}</div>`).join("") +
     (s.stop_msg ? `<div><b>stop</b>${esc(s.stop_msg)}</div>` : "");
 

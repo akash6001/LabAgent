@@ -1,5 +1,9 @@
 # SO-101 camera calibration + table mapping
 
+> **Optional, not part of the current workflow.** The web UI (`rua_web/`) uses a phone or laptop camera with no
+> calibration, and the RUA does the picking itself. This folder also holds helpers the UI imports
+> (`vision.detect_aruco`, `camera.py`, `sdk_bridge.py`), so keep it next to `rua_web/`.
+
 USB camera -> lens calibration -> ArUco tags on the table -> pixel to arm base-frame x, y.
 Logic ported from `CDE1302_UAV_Group_3/tools/camera_calibration` (serial XIAO reader replaced by OpenCV `VideoCapture`).
 
