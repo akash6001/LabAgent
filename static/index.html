@@ -20,12 +20,15 @@
 <p id="waiting">Waiting for the phone camera…</p>
 <span class="tagline" id="phoneState">Phone camera</span>
 </div>
+<div class="below">
 <dl class="readings">
 <div><dt>Gripper → cylinder 1</dt><dd id="gap1">—</dd></div>
 <div><dt>Gripper → cylinder 2</dt><dd id="gap2">—</dd></div>
-<div><dt>Cylinder 1 tilt</dt><dd id="tilt1">—</dd></div>
-<div><dt>Cylinder 2 tilt</dt><dd id="tilt2">—</dd></div>
+<div><dt>Cylinder 1 level</dt><dd id="level1">—</dd></div>
+<div><dt>Cylinder 2 level</dt><dd id="level2">—</dd></div>
 </dl>
+<figure class="mini" aria-label="Arm position"><canvas id="mini" width="360" height="220"></canvas><figcaption>Arm</figcaption></figure>
+</div>
 </section>
 <aside>
 <div class="prompt" id="prompt" role="alert" hidden>
@@ -40,11 +43,14 @@
 <section class="card">
 <div class="head"><h2><small>2</small> Run</h2></div>
 <div class="modes" id="modes" role="radiogroup" aria-label="Mode"></div>
+<label class="target"><span id="targetLabel">Fill cylinder 2 to</span>
+<span class="field"><input id="targetMl" type="number" min="1" max="1000" step="1" inputmode="decimal"><span>mL</span></span></label>
 <button id="start" class="primary big" disabled>Start</button>
 <ol class="steps" id="runSteps" hidden></ol>
 </section>
 <section class="status">
 <p id="message" role="status"></p>
+<div id="sentBox" hidden><h3>Sent to RUA</h3><ol id="sent"></ol></div>
 <ul id="log"></ul>
 </section>
 </aside>

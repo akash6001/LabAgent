@@ -2,7 +2,8 @@
 
 A fake arm moves instantly to commanded tool positions. A virtual phone beside the bench renders
 real ArUco tags (gripper 16, cylinders 18 and 19), so the same detection, calibration and
-alignment code runs as on the real bench. A cylinder closed in the jaws moves and tilts with them.
+alignment code runs as on the real bench. A cylinder closed in the jaws moves and tilts with them;
+tilted past its spill angle it pours into the other cylinder, whose level the phone reads.
 """
 
 import asyncio
@@ -13,7 +14,7 @@ import numpy as np
 
 from . import tags as tagmod
 from .arm import ArmError
-from .robot import Pose
+from .robot import Pose, describe
 
 W, H, HFOV = 1280, 720, 66.0
 CAMERA = np.array([0.25, -0.46, 0.13])  # side view, looking along +y (base: x forward, y left, z up)
@@ -23,6 +24,8 @@ R_CAM = np.column_stack([[1, 0, 0], [0, 0, -1], [0, 1, 0]]).astype(
 GRIP_TAG = np.array([0.0, -0.035, 0.05])  # gripper tag centre relative to the tool point
 CYL_TAG = np.array([0.0, -0.016, -0.04])  # cylinder tag relative to its grasp point
 CYL_HEIGHT, GRASP_Z = 0.12, 0.06
+TAG_SIZE = 0.02
+ZERO_Z, ML_PER_MM = 0.035, 0.5  # 0 mL line above the foot; matches bench.level in presets.json
 
 
 def _rot(axis, angle):
@@ -41,6 +44,20 @@ class World:
         self.held = None  # (id, offset from the tool point)
         self.hidden = set()
         self.teach = False
+        self.ml = {18: 40.0, 19: 0.0}
+
+    def flow(self, dt):
+        """Pour from a held cylinder tilted past its spill angle into the other one."""
+        if not self.held:
+            return
+        i = self.held[0]
+        other = next(c for c in self.ml if c != i)
+        spill = 95 - 45 * self.ml[i] / 60
+        rate = min(12.0, 0.5 * (abs(math.degrees(self.tilt[i])) - spill))
+        if rate > 0 and self.ml[i] > 0:
+            v = min(self.ml[i], rate * dt)
+            self.ml[i] -= v
+            self.ml[other] += v
 
     def axis(self):
         return np.array([1.0, 0.0, 0.0])  # the jaws point forward; wrist roll turns about it
@@ -74,6 +91,13 @@ class World:
                 for dx, dz in ((-0.016, 0), (0.016, 0), (0.016, CYL_HEIGHT), (-0.016, CYL_HEIGHT))
             ]
             cv2.fillPoly(img, [np.int32([project(p) for p in pts])], (235, 226, 205))
+            top = ZERO_Z + self.ml[i] / ML_PER_MM / 1000
+            if self.ml[i] > 0.05 and abs(self.tilt[i]) < 0.1:
+                liquid = [
+                    foot + r @ np.array([dx, 0, dz])
+                    for dx, dz in ((-0.015, 0.01), (0.015, 0.01), (0.015, top), (-0.015, top))
+                ]
+                cv2.fillPoly(img, [np.int32([project(p) for p in liquid])], (196, 120, 52))
         jaw = [
             self.tcp + d
             for d in ((-0.03, 0, -0.02), (0.03, 0, -0.02), (0.03, 0, 0.05), (-0.03, 0, 0.05))
@@ -81,7 +105,7 @@ class World:
         cv2.fillPoly(img, [np.int32([project(p) for p in jaw])], (70, 70, 74))
         order = sorted((16, 18, 19), key=lambda i: -np.linalg.norm(self.tag_pose(i)[0] - CAMERA))
         for i in order:  # far to near, so a nearer tag covers a farther one
-            size = 0.03
+            size = TAG_SIZE
             if i in self.hidden:
                 continue
             centre, right, up = self.tag_pose(i)
@@ -108,6 +132,7 @@ class SimRobot:
         self.delay = delay
         self.moves = []
         self.stopped = False
+        self.sent = []
 
     async def __aenter__(self):
         self.stopped = False
@@ -125,10 +150,11 @@ class SimRobot:
         w = self.world
         return Pose(w.tcp.copy(), [0, 0, 0, 1], [0, 0, 0, 0, w.roll], w.opening)
 
-    async def move_to(self, xyz, label="move"):
+    async def move_to(self, xyz, label="move", speed=None):
         await self._wait()
         w = self.world
         xyz = np.asarray(xyz, float)
+        self.sent.append(f"{describe(xyz - w.tcp)} ({label})")
         if xyz[2] < 0.01 or np.linalg.norm(xyz[:2]) > 0.45:
             raise ArmError("RUA refused the move (outside reach). No move sent.")
         self.moves.append((label, w.tcp.copy(), xyz.copy()))
@@ -140,12 +166,15 @@ class SimRobot:
     async def roll_to(self, radians, label="wrist roll"):
         await self._wait()
         w = self.world
+        turn = math.degrees(radians - w.roll)
+        self.sent.append(f"Tilt gripper {abs(turn):.0f}° {'right' if turn < 0 else 'left'} ({label})")
         w.roll = radians
         if w.held:
             w.tilt[w.held[0]] = radians
 
     async def grip(self, opening, label="gripper"):
         await self._wait()
+        self.sent.append(f"Set gripper opening {opening:.2f} ({label})")
         w = self.world
         if opening < 0.3:
             near = [i for i, c in w.cylinders.items() if np.linalg.norm(c - w.tcp) < 0.008]
@@ -168,5 +197,6 @@ async def feed(auto, world, fps=10):
     """Render the virtual phone into the app, placing the cylinder in the jaws when taught."""
     while True:
         world.teach = bool(auto.prompt and "between the open jaws" in auto.prompt["text"])
+        world.flow(1 / fps)
         auto.phone.ingest(await asyncio.to_thread(world.render))
         await asyncio.sleep(1 / fps)

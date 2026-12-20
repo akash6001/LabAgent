@@ -44,8 +44,9 @@ def intrinsics(width, height, hfov_deg):
     return np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], float)
 
 
-def decode(jpeg: bytes):
-    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+def decode(jpeg: bytes, color=False):
+    flag = cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), flag)
     if img is None:
         raise ValueError("Unreadable phone frame.")
     return img

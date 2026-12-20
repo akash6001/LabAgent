@@ -42,7 +42,19 @@ main {flex:1; display:grid; grid-template-columns:minmax(0,2fr) minmax(330px,1fr
 #waiting {position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); font:var(--label); text-transform:uppercase}
 .tagline {position:absolute; top:10px; left:10px; background:#080808d0; padding:6px 8px; font:var(--label); text-transform:uppercase; color:var(--warn)}
 .tagline.on {color:var(--accent)}
-.readings {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line)}
+.below {display:flex; gap:16px; align-items:stretch; border-top:1px solid var(--line)}
+.readings {flex:1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr))}
+.mini {margin:10px 0 0; flex:0 0 180px; position:relative; border:1px solid var(--line); background:#0d0d0d}
+.mini canvas {display:block; width:180px; height:110px}
+.mini figcaption {position:absolute; top:4px; left:6px; font:var(--label); text-transform:uppercase; color:var(--muted); font-size:10px}
+.target {display:flex; align-items:center; justify-content:space-between; gap:12px; font:var(--label); text-transform:uppercase; color:var(--muted)}
+.target .field {display:inline-flex; align-items:center; gap:6px; color:var(--ink)}
+.target input {width:88px; font:600 20px/1 InterTight, sans-serif; color:var(--ink); background:#0d0d0d; border:1px solid var(--line); padding:8px 10px; text-align:right}
+.target input:focus {border-color:var(--accent); outline:none}
+#sentBox h3 {font:var(--label); text-transform:uppercase; color:var(--muted); margin:12px 0 4px}
+#sent {list-style:none; padding:0; margin:0}
+#sent li {font:500 12px/1.5 GeistMono, monospace; color:var(--ink); padding:1px 0}
+#sent li:first-child {color:var(--accent)}
 .readings div {padding:10px 12px 0 0}
 .readings dt {font:var(--label); text-transform:uppercase; color:var(--muted)}
 .readings dd {font:660 clamp(24px,2.4vw,40px)/1.1 InterTight, sans-serif; letter-spacing:-.04em}

@@ -25,6 +25,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preset: str
+    target_ml: float | None = None
 
 
 def create_app(root: Path, *, sim: bool | None = None):
@@ -51,6 +52,7 @@ def create_app(root: Path, *, sim: bool | None = None):
             from .sim import feed
 
             feeder = asyncio.create_task(feed(auto, world))
+            auto.pose = await robot.read()
         try:
             yield
         finally:
@@ -117,7 +119,7 @@ def create_app(root: Path, *, sim: bool | None = None):
 
     @app.post("/api/start")
     async def start(body: Start):
-        auto.start(body.preset)
+        auto.start(body.preset, body.target_ml)
         return auto.state()
 
     @app.post("/api/continue")

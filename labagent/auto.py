@@ -4,7 +4,9 @@ The phone sees ArUco tags on the gripper and on each measuring cylinder. Calibra
 make a few small known moves while the phone watches the gripper tag. It fits the camera-to-arm
 rotation and scale, then records where a cylinder sits between the open jaws. A run repeats
 observe -> compute the error in the arm frame -> one capped, previewed move, until each stage is
-within tolerance. Every motion is a simple tool translation, a wrist roll or the gripper.
+within tolerance. Every motion is a simple tool translation, a wrist roll or the gripper, sent
+through Hebbian RUA's agent tools (robot.py). The pour runs in short bursts until cylinder 2's level,
+read by the phone, reaches the target volume.
 """
 
 import asyncio
@@ -15,12 +17,17 @@ from pathlib import Path
 
 import numpy as np
 
+from . import level as levelmod
 from . import tags as tagmod
 from .arm import WRIST_ROLL, ArmError
 
 PRESETS = Path(__file__).with_name("presets.json")
 PHONE_SECONDS = 1.5
 UP = np.array([0.0, 0.0, 1.0])
+
+
+def tagmod_img(jpeg):
+    return tagmod.decode(jpeg, color=True)
 
 
 class Halt(ArmError):
@@ -31,10 +38,16 @@ def load_presets(path=PRESETS):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     bench = data["bench"]
     bench["tag_size_mm"] = {int(k): float(v) for k, v in bench["tag_size_mm"].items()}
+    bench["level"] = {int(k): v for k, v in bench.get("level", {}).items()}
+    bench["pour"] = data["pour"]
     for p in data["presets"]:
         for key in ("source", "target"):
             if p[key] not in bench["tag_size_mm"] or p[key] == bench["gripper_tag"]:
                 raise ValueError(f"Preset {p['id']}: tag {p[key]} needs a size in bench.tag_size_mm.")
+        if p["target"] not in bench["level"]:
+            raise ValueError(
+                f"Preset {p['id']}: cylinder {p['target']} needs a level box in bench.level."
+            )
     return bench, {p["id"]: p for p in data["presets"]}
 
 
@@ -109,8 +122,8 @@ RUN_STEPS = [
     ("approach", "Move to the source cylinder"),
     ("grasp", "Grasp and test lift"),
     ("carry", "Carry over the target"),
-    ("pour", "Pour"),
-    ("return", "Return the source"),
+    ("pour", "Pour to the target volume"),
+    ("return", "Put the source back down"),
 ]
 
 
@@ -132,6 +145,13 @@ class Auto:
         self.log = []
         self.view = {"seq": None}
         self.preset = None
+        self.target_ml = None
+        self.pose = None  # last arm reading, for the mini arm view
+        self.cyl_arm = {}  # last known cylinder grasp points in the arm frame (mm)
+        self.sent = []  # instructions sent to RUA in the current or last task
+        memory = root / "pour_memory.json"
+        self.memory_path = memory
+        self.memory = json.loads(memory.read_text()) if memory.is_file() else {}
 
     # ---------- shared state ----------
     @property
@@ -169,6 +189,19 @@ class Auto:
             },
             "presets": [{"id": p["id"], "name": p["name"]} for p in self.presets.values()],
             "preset": self.preset,
+            "target_ml": self.target_ml,
+            "presets_full": {
+                p["id"]: {"target_ml": p["target_ml"], "target": p["target"]}
+                for p in self.presets.values()
+            },
+            "sent": self.sent[-8:],
+            "arm": None
+            if self.pose is None
+            else {
+                "tcp_mm": (self.pose.xyz * 1000).round(1).tolist(),
+                "roll_deg": round(math.degrees(self.pose.joints[WRIST_ROLL]), 1),
+                "opening": round(float(self.pose.opening), 2),
+            },
             "phone": self.phone.status(),
             "busy": self.busy,
         }
@@ -196,26 +229,68 @@ class Auto:
         jpeg, seq = self.phone.jpeg, self.phone.seq
         h, w = tagmod.decode(jpeg).shape[:2]
         found = self.detect(jpeg)
-        out = {"seq": seq, "online": True, "size": [w, h], "tags": [], "readings": {}}
+        out = {"seq": seq, "online": True, "size": [w, h], "tags": [], "readings": {}, "levels": {}}
+        out["cylinders_mm"] = self.cyl_arm
         names = {self.gripper: "Gripper"}
         names |= {c: f"Cylinder {n}" for n, c in enumerate(self.cylinders, 1)}
         for t in found.values():
             item = t.as_json() | {"name": names.get(t.id, f"Tag {t.id}"), "tilt": self.tilt(t)}
             out["tags"].append(item)
+        img = None
+        held = self.presets[self.preset]["source"] if self.mode == "running" and self.preset else None
+        for cid in self.cylinders:
+            if cid in found and cid in self.bench["level"] and cid != held:
+                img = tagmod_img(jpeg) if img is None else img
+                lv = self._level(img, found[cid])
+                out["levels"][str(cid)] = lv
         g = found.get(self.gripper)
         if self.cal and g is not None:
             for cid in self.cylinders:
                 c = found.get(cid)
                 if c is not None:
                     gap = self.cal.arm(c.position) + self.cal.grasp - self.cal.arm(g.position)
+                    if self.pose is not None:
+                        self.cyl_arm[str(cid)] = ((self.pose.xyz + gap) * 1000).round(1).tolist()
                     out["readings"][str(cid)] = {
                         "gap_mm": (gap * 1000).round(1).tolist(),
+                        "arm_mm": None
+                        if self.pose is None
+                        else ((self.pose.xyz + gap) * 1000).round(1).tolist(),
                         "distance_mm": round(float(np.linalg.norm(gap) * 1000), 1),
                         "depth_mm": round(float(c.position[2] * 1000), 1),
                         "tilt": self.tilt(c),
                     }
         self.view = out
         return out
+
+    def _level(self, img, tag):
+        lv = levelmod.measure(
+            img, tag.corners, self.bench["tag_size_mm"][tag.id], self.bench["level"][tag.id]
+        )
+        return lv
+
+    async def read_level(self, cid, frames=5, timeout=4.0):
+        """Median level (mL) of an upright cylinder over fresh frames. No clear surface reads 0."""
+        fresh_after = time.monotonic() + self.bench["camera_delay_s"]
+        end, seen, values = fresh_after + timeout, None, []
+        while len(values) < frames:
+            if time.monotonic() > end:
+                raise Halt(
+                    f"Cannot read the level in {self._names([cid])}. Check the phone view and lighting."
+                )
+            if self.phone.online and self.phone.seq != seen and self.phone.time >= fresh_after:
+                seen = self.phone.seq
+                jpeg = self.phone.jpeg
+                found = await asyncio.to_thread(self.detect, jpeg)
+                if cid in found:
+                    lv = await asyncio.to_thread(self._level, tagmod_img(jpeg), found[cid])
+                    values.append(lv["ml"] or 0.0)
+            await asyncio.sleep(0.03)
+        return float(np.median(values))
+
+    async def read(self):
+        self.pose = await self.robot.read()
+        return self.pose
 
     async def observe(self, ids, frames=5, timeout=4.0):
         """Median camera position of each tag over fresh frames. Halts on a lost or unsteady tag."""
@@ -269,18 +344,31 @@ class Auto:
 
         return ", ".join(name(i) for i in ids)
 
-    async def move(self, target, label):
+    async def move(self, target, label, speed=None):
         """Go to target in straight segments no longer than max_step_mm, each previewed by RUA."""
         cap = self.bench["max_step_mm"] / 1000
         target = np.asarray(target, float)
         for _ in range(100):
-            here = (await self.robot.read()).xyz
+            here = (await self.read()).xyz
             gap = target - here
             dist = float(np.linalg.norm(gap))
             if dist < 0.0005:
                 return
-            await self.robot.move_to(here + (gap if dist <= cap else gap * cap / dist), label)
+            await self._move_to(here + (gap if dist <= cap else gap * cap / dist), label, speed)
         raise Halt(f"{label}: too many steps. Check the arm.")
+
+    async def _move_to(self, xyz, label, speed=None):
+        await self.robot.move_to(xyz, label, speed=speed)
+        self.sent = list(getattr(self.robot, "sent", []))
+        self.pose = await self.robot.read()
+
+    async def _roll_to(self, radians, label):
+        await self.robot.roll_to(radians, label)
+        self.sent = list(getattr(self.robot, "sent", []))
+
+    async def _grip(self, opening, label):
+        await self.robot.grip(opening, label)
+        self.sent = list(getattr(self.robot, "sent", []))
 
     async def _wait(self, text, action="Continue"):
         self.prompt = {"text": text, "action": action}
@@ -407,8 +495,8 @@ class Auto:
             self._step("clear", "done")
 
             self._step("measure", "active")
-            await self.robot.grip(b["gripper_open"], "open gripper")
-            start = (await self.robot.read()).xyz
+            await self._grip(b["gripper_open"], "open gripper")
+            start = (await self.read()).xyz
             d = b["calibration_move_mm"] / 1000
             offsets = [
                 (0, 0, 0),
@@ -424,7 +512,7 @@ class Auto:
             for n, off in enumerate(offsets, 1):
                 self.say(f"Calibration move {n} of {len(offsets)}")
                 await self.move(start + np.array(off), f"calibration move {n}")
-                pose = await self.robot.read()
+                pose = await self.read()
                 cam.append((await self.observe([self.gripper], frames=6))[self.gripper].position)
                 arm.append(pose.xyz)
             await self.move(start, "back to start")
@@ -487,24 +575,29 @@ class Auto:
 
     # ---------- runs ----------
 
-    def start(self, preset_id):
+    def start(self, preset_id, target_ml=None):
         if self.cal is None:
             raise ValueError("Calibrate first.")
         if preset_id not in self.presets:
             raise ValueError("Unknown mode.")
         if not self.phone.online:
             raise ValueError("Waiting for the phone camera.")
-        self.preset = preset_id
-        self._launch("running", self._run(self.presets[preset_id]), RUN_STEPS)
+        p = self.presets[preset_id]
+        target = p["target_ml"] if target_ml is None else float(target_ml)
+        if not 0 < target <= 1000:
+            raise ValueError("Set a target volume between 0 and 1000 mL.")
+        self.preset, self.target_ml = preset_id, target
+        self._launch("running", self._run(p, target), RUN_STEPS)
 
-    async def _align(self, label, error, tolerance=None, max_step=None, iterations=24):
+    async def _align(self, label, error, tolerance=None, max_step=None, iterations=24, speed=None):
         """Repeat: observe, error in the arm frame (m), one capped move. error(obs) -> vector."""
         b = self.bench
         tol = (tolerance or b["align_tolerance_mm"]) / 1000
         cap = (max_step or b["max_step_mm"]) / 1000
         best, stalls = math.inf, 0
+        frames = 8 if tol < 0.004 else 4  # average more frames for the tight final approaches
         for _ in range(iterations):
-            obs = await self._observe_run()
+            obs = await self.observe(self._ids, frames=frames)
             err = error(obs)
             dist = float(np.linalg.norm(err))
             self.say(f"{label}: {dist * 1000:.0f} mm to go")
@@ -517,17 +610,72 @@ class Auto:
             else:
                 best, stalls = dist, 0
             step = err if dist <= cap else err * (cap / dist)
-            pose = await self.robot.read()
+            pose = await self.read()
             target = pose.xyz + step
             if np.linalg.norm(target - self._origin) > 0.4:
                 raise Halt(f"{label}: the target is more than 40 cm from the start. Check the tags.")
-            await self.robot.move_to(target, label)
+            await self._move_to(target, label, speed)
         raise Halt(f"{label}: not aligned after {iterations} moves. Check the tags and the bench.")
 
-    async def _observe_run(self):
-        return await self.observe(self._ids, frames=4)
+    async def _pour(self, p, dst, src, target_ml):
+        """Bursts: tilt, hold, tilt back, let the surface settle, read the target. Repeat, shorter
+        as the level nears the target. Remembers the overshoot to stop earlier next time."""
+        c = self.bench["pour"]
+        sign = -1 if p["tilt_direction"] < 0 else 1
+        upright = (await self.read()).joints[WRIST_ROLL]
+        key = f"{src}->{dst}"
+        mem = self.memory.get(key, {})
+        rate = mem.get("seconds_per_ml", c["seconds_per_ml"])
+        early = max(0.0, mem.get("overshoot_ml", 0.0))
+        tilt = abs(c["tilt_start_deg"])
+        level = start = await self.read_level(dst)
+        tilted_more = False
+        try:
+            for n in range(1, c["max_bursts"] + 1):
+                remaining = target_ml - early - level
+                if remaining <= c["tolerance_ml"]:
+                    break
+                burst = min(c["burst_max_s"], max(c["burst_min_s"], remaining * rate))
+                if tilted_more:  # flow at a new angle is unknown: start with a short burst
+                    burst, tilted_more = c["burst_min_s"], False
+                self.say(
+                    f"Pour burst {n}: {level:.1f} → {target_ml:.0f} mL, {burst:.1f} s at {tilt:.0f}°"
+                )
+                hold = math.radians(tilt * c["hold_fraction"])
+                await self._roll_to(upright + sign * math.radians(tilt), f"pour burst {n}")
+                await asyncio.sleep(burst)
+                await self._roll_to(upright + sign * hold, "stop the flow")
+                await asyncio.sleep(c["settle_s"])
+                new = await self.read_level(dst)
+                poured = new - level
+                if poured >= 0.3:
+                    rate = 0.5 * rate + 0.5 * (burst / poured)
+                # Little or no flow: tilt further, since the source empties as it pours.
+                if poured < 0.3 or (poured < 1.5 and target_ml - early - new > 4):
+                    if tilt >= abs(c["tilt_max_deg"]) and poured < 0.3:
+                        raise Halt(
+                            "Nothing more pours at the largest tilt. The source may be empty. The arm holds."
+                        )
+                    if tilt < abs(c["tilt_max_deg"]):
+                        tilt = min(abs(c["tilt_max_deg"]), tilt + c["tilt_step_deg"])
+                        tilted_more = True
+                level = new
+            else:
+                raise Halt(f"Not at the target after {c['max_bursts']} bursts. The arm holds.")
+        finally:
+            await self._roll_to(upright, "return upright")
+        final = await self.read_level(dst, frames=7)
+        self.say(f"Poured {final - start:.1f} mL; {self._names([dst])} reads {final:.1f} mL.")
+        overshoot = final - target_ml
+        self.memory[key] = {  # stop a little earlier next time if this run overshot
+            "seconds_per_ml": round(rate, 4),
+            "overshoot_ml": round(max(0.0, early + 0.5 * overshoot), 2),
+        }
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.memory_path.write_text(json.dumps(self.memory, indent=1), encoding="utf-8")
+        self.poured = {"start_ml": start, "final_ml": final, "target_ml": target_ml}
 
-    async def _run(self, p):
+    async def _run(self, p, target_ml):
         b, cal = self.bench, self.cal
         g, src, dst = self.gripper, p["source"], p["target"]
         self._ids = [g, src, dst]
@@ -546,21 +694,32 @@ class Auto:
                 )
         self.robot = await self.robot_factory().__aenter__()
         try:
-            start = await self.robot.read()
+            start = await self.read()
             self._origin = start.xyz
             src_home = pos(obs, src)
             grasp_err = pos(obs, src) + cal.grasp - pos(obs, g)
             approach = _unit(_horizontal(start.xyz + grasp_err))  # base -> source, horizontal
             back = approach * b["approach_back_mm"] / 1000
             side = _unit(np.cross(approach, UP)) * p["side_offset_mm"] / 1000
-            if p["tilt_deg"] < 0:
+            if p["tilt_direction"] < 0:
                 side = -side  # tilting right moves the lip right: start left of the target
+            start_ml = await self.read_level(dst)
+            self.say(
+                f"{self._names([dst]).capitalize()} reads {start_ml:.0f} mL; target {target_ml:.0f} mL."
+            )
+            if start_ml >= target_ml - b["pour"]["tolerance_ml"]:
+                raise Halt(
+                    f"{self._names([dst]).capitalize()} already reads {start_ml:.0f} mL, "
+                    f"at or above the {target_ml:.0f} mL target. Nothing to pour."
+                )
             self._step("check", "done")
 
             # Approach: up, over, down, in.
             self._step("approach", "active")
-            await self.robot.grip(b["gripper_open"], "open gripper")
-            carry = b["carry_height_mm"] / 1000
+            await self._grip(b["gripper_open"], "open gripper")
+            # Pour with the source's base just above the target's rim; carry a little higher.
+            pour_height = (b["cylinder_height_mm"] + b["rim_clearance_mm"]) / 1000
+            carry = pour_height + b["carry_clearance_mm"] / 1000
 
             def grasp_point(o):
                 return pos(o, src) + cal.grasp
@@ -571,13 +730,13 @@ class Auto:
             )
             await self._align("Lower to grasp height", lambda o: grasp_point(o) - back - pos(o, g))
             await self._align(
-                "Move in to grasp", lambda o: grasp_point(o) - pos(o, g), tolerance=3, max_step=15
+                "Move in to grasp", lambda o: grasp_point(o) - pos(o, g), tolerance=5, max_step=15
             )
             self._step("approach", "done")
 
             self._step("grasp", "active")
-            await self.robot.grip(b["gripper_close"], "close gripper")
-            opening = (await self.robot.read()).opening
+            await self._grip(b["gripper_close"], "close gripper")
+            opening = (await self.read()).opening
             if not b["held_min"] <= opening <= b["held_max"]:
                 raise Halt(
                     f"No cylinder in the gripper (opening {opening:.2f}). The arm holds. "
@@ -585,7 +744,7 @@ class Auto:
                 )
             before = await self.observe(self._ids, frames=4)
             lift = b["test_lift_mm"] / 1000
-            await self.move((await self.robot.read()).xyz + UP * lift, "test lift")
+            await self.move((await self.read()).xyz + UP * lift, "test lift")
             after = await self.observe(self._ids, frames=4)
             rose = (pos(after, src) - pos(before, src))[2]
             if rose < 0.6 * lift:
@@ -596,7 +755,7 @@ class Auto:
             self._step("grasp", "done")
 
             self._step("carry", "active")
-            pour_at = UP * p["pour_height_mm"] / 1000
+            pour_at = UP * pour_height
             await self._align(
                 "Lift to carry height", lambda o: _up(pos(o, dst)[2] + carry - pos(o, src)[2])
             )
@@ -606,17 +765,13 @@ class Auto:
             await self._align(
                 "Lower to pour height",
                 lambda o: pos(o, dst) + side + pour_at - pos(o, src),
-                tolerance=3,
+                tolerance=5,
                 max_step=15,
             )
             self._step("carry", "done")
 
             self._step("pour", "active")
-            upright_roll = (await self.robot.read()).joints[WRIST_ROLL]
-            await self.robot.roll_to(upright_roll + math.radians(p["tilt_deg"]), "tilt to pour")
-            self.say(f"Pouring for {p['pour_seconds']} s")
-            await asyncio.sleep(p["pour_seconds"])
-            await self.robot.roll_to(upright_roll, "return upright")
+            await self._pour(p, dst, src, target_ml)
             back_up = await self.observe(self._ids, frames=5)
             t = tagmod.wrap(back_up[src].angle - cal.upright.get(src, back_up[src].angle))
             if abs(t) > b["upright_tolerance_deg"] * 2:
@@ -626,18 +781,24 @@ class Auto:
             self._step("pour", "done")
 
             self._step("return", "active")
-            if p.get("return_source", True):
-                await self._align("Lift clear", lambda o: _up(pos(o, dst)[2] + carry - pos(o, src)[2]))
-                await self._align("Carry back", lambda o: _horizontal(src_home - pos(o, src)))
-                await self._align(
-                    "Lower onto the bench",
-                    lambda o: src_home + UP * 0.003 - pos(o, src),
-                    tolerance=3,
-                    max_step=15,
-                )
-                await self.robot.grip(b["gripper_open"], "release")
-                pose = await self.robot.read()
-                await self.move(pose.xyz - back, "back away")
+            # Never just let go: set the source back down on the bench where it was, gently.
+            await self._align("Lift clear", lambda o: _up(pos(o, dst)[2] + carry - pos(o, src)[2]))
+            await self._align("Carry back", lambda o: _horizontal(src_home - pos(o, src)))
+            await self._align(
+                "Lower towards the bench",
+                lambda o: src_home + UP * 0.02 - pos(o, src),
+                max_step=15,
+            )
+            await self._align(
+                "Set it down gently",
+                lambda o: src_home + UP * 0.002 - pos(o, src),
+                tolerance=5,
+                max_step=5,
+                speed=b["slow_speed_rad_s"],
+            )
+            await self._grip(b["gripper_open"], "release on the bench")
+            pose = await self.read()
+            await self.move(pose.xyz - back, "back away")
             self._step("return", "done")
             self.mode = "done"
             self.say(f"{p['name']}: done.")

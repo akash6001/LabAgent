@@ -1,8 +1,12 @@
 """The only motions the interface sends: straight tool moves that keep orientation, one wrist roll,
-and the gripper. Each move is previewed by RUA first and only its verified joint solution is sent,
-so RUA's own reach and joint limits always apply. Built on the checks in arm.py.
+and the gripper. They go through Hebbian RUA's agent tools (RobotTools, the same `run_job` tool
+RUA's own agent calls) inside one recorded RUA agent task, so RUA history shows each generated
+instruction. Each move is previewed by RUA first and only its verified joint solution is sent, so
+RUA's own reach and joint limits always apply. Built on the checks in arm.py.
 """
 
+import asyncio
+import contextlib
 import math
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -26,6 +30,17 @@ from .arm import (
 MAX_JOINT_TRAVEL = 0.6  # rad per generated move, a guard against an unexpected IK branch
 
 
+def describe(delta_m):
+    """A generated move in words, arm frame: x forward, y left, z up."""
+    names = (("forward", "back"), ("left", "right"), ("up", "down"))
+    parts = [
+        f"{abs(v) * 1000:.0f} mm {names[i][0] if v > 0 else names[i][1]}"
+        for i, v in enumerate(delta_m)
+        if abs(v) >= 0.0005
+    ]
+    return "Move gripper " + (", ".join(parts) if parts else "0 mm")
+
+
 @dataclass
 class Pose:
     xyz: np.ndarray  # tool position in the arm base frame, metres
@@ -43,6 +58,9 @@ class RuaRobot(Arm):
         self.handle = None
         self.identity = None
         self.speed = 0.15
+        self.tools = None
+        self.agent = None
+        self.sent = []  # the instructions sent to RUA, newest last
 
     async def __aenter__(self):
         self._interrupted.clear()
@@ -53,6 +71,13 @@ class RuaRobot(Arm):
                 raise ArmError("This RUA account cannot control the arm. Check the workspace role.")
             await _check_wrist_joint(client)
             await self._stack.enter_async_context(client.session(client="LabAgent", record=True))
+            from hebbian_rua import RobotTools
+            from hebbian_rua.client.llm.agent_task import agent_task
+
+            self.agent = await self._stack.enter_async_context(
+                agent_task(client, "LabAgent phone-guided pour", report_error=lambda e: None)
+            )
+            self.tools = self.agent.robot_tools(RobotTools(client, identity["arm"]))
             self.handle, self.identity = arm, identity
             state = await _stationary(arm, after_gap=True)
             self._ready(state)
@@ -62,6 +87,12 @@ class RuaRobot(Arm):
             raise
 
     async def __aexit__(self, *exc):
+        from hebbian_rua.client.contract.server_api import TaskOutcome
+
+        if self.agent is not None and exc[0] is None:
+            self.agent.outcome = TaskOutcome.succeeded
+        elif self.agent is not None:
+            self.agent.outcome, self.agent.detail = TaskOutcome.failed, str(exc[1])[:200]
         self.handle = None
         await self._stack.aclose()
 
@@ -92,17 +123,28 @@ class RuaRobot(Arm):
         )
 
     async def _run(self, step, label, before, check_after):
+        """Send one step through RUA's agent `run_job` tool and wait for a settled, checked arm."""
+        from hebbian_rua import RobotToolCall
+
+        self.sent = (self.sent + [label])[-50:]
+        call = RobotToolCall(str(uuid4()), "run_job", {"purpose": f"LabAgent: {label}", "steps": [step]})
         async with self._operating(self.handle):
-            _, result = await self._step(self.handle, step, label, before, None, None)
-            actions = result.steps[0]
-            command = getattr(actions[0].record, "command_id", None) if len(actions) == 1 else None
-            if not command:
-                raise ArmError(f"Missing a RUA command identifier for {label}.")
+            job = asyncio.create_task(self.tools.execute_one(call, expected_revision=before.revision))
+            try:
+                while not job.done():
+                    await asyncio.wait([job], timeout=0.1)
+                    self._check_stop(None)
+            except BaseException:
+                job.cancel()
+                await asyncio.shield(self._cancel_jobs())
+                raise
+            result = job.result()
+            if result.halt or result.is_error or result.interrupted or result.refusal:
+                raise ArmError(f"RUA did not complete '{label}': {result.text[:240]}")
             after = await _stationary(
                 self.handle,
                 revision=before.revision,
                 newer_than=int(before.sampled_unix_nano.root),
-                completed_id=command,
                 after_gap=True,
                 guard=self._guard,
             )
@@ -110,10 +152,19 @@ class RuaRobot(Arm):
             check_after(after)
             return after
 
-    async def move_to(self, xyz, label="move"):
+    async def _cancel_jobs(self):
+        """Also cancel RUA agent-tool jobs; the brake in Arm.stop has already been requested."""
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(3):
+                await self.tools.cancel_active_jobs()
+
+    async def stop(self):
+        await super().stop()
+        if self.tools is not None:
+            await self._cancel_jobs()
+
+    async def move_to(self, xyz, label="move", speed=None):
         from hebbian_rua.client.contract.server_api import (
-            JobJointsGoal,
-            JobMove,
             PosePreviewCandidate,
             PreviewPose,
             PreviewRefused,
@@ -151,33 +202,43 @@ class RuaRobot(Arm):
             or _distance(before.measured_joints, pose.joints) > MAX_JOINT_TRAVEL
         ):
             raise ArmError("The previewed move turns the wrist or joints too far. No move sent.")
-        step = JobMove(goal=JobJointsGoal(joints=list(pose.joints)), max_joint_speed=self.speed)
+        step = _move_step(pose.joints, speed or self.speed)
 
         def arrived(state):
             if math.dist(state.tool.position, target) > 0.005:
                 raise ArmError(f"The arm stopped short during {label}. Check the bench.")
 
-        await self._run(step, label, before, arrived)
+        delta = np.array(target) - np.array(before.tool.position)
+        await self._run(step, f"{describe(delta)} ({label})", before, arrived)
 
     async def roll_to(self, radians, label="wrist roll"):
-        from hebbian_rua.client.contract.server_api import JobJointsGoal, JobMove
-
         before = await self._state()
         joints = list(before.measured_joints)
         if abs(radians - joints[WRIST_ROLL]) > math.radians(120):
             raise ArmError("Wrist roll larger than 120°. No move sent.")
+        turn = math.degrees(radians - joints[WRIST_ROLL])
         joints[WRIST_ROLL] = float(radians)
-        step = JobMove(goal=JobJointsGoal(joints=joints), max_joint_speed=self.speed)
+        step = _move_step(joints, self.speed)
 
         def arrived(state):
             if abs(state.measured_joints[WRIST_ROLL] - radians) > 0.08:
                 raise ArmError(f"The wrist did not reach the {label} angle.")
 
-        await self._run(step, label, before, arrived)
+        side = "right" if turn < 0 else "left"
+        await self._run(step, f"Tilt gripper {abs(turn):.0f}° {side} ({label})", before, arrived)
 
     async def grip(self, opening, label="gripper"):
-        from hebbian_rua.client.contract.server_api import JobGripper
-
         before = await self._state()
-        step = JobGripper(gripper_opening=float(opening), max_joint_speed=self.speed)
-        await self._run(step, label, before, lambda state: None)
+        step = {
+            "gripper_opening": float(opening),
+            "max_joint_speed_degrees_per_second": math.degrees(self.speed),
+        }
+        await self._run(step, f"Set gripper opening {opening:.2f} ({label})", before, lambda s: None)
+
+
+def _move_step(joints_rad, speed_rad_s):
+    """A run_job move step in the tool's units (degrees)."""
+    return {
+        "goal": {"joints_degrees": [math.degrees(float(j)) for j in joints_rad]},
+        "max_joint_speed_degrees_per_second": math.degrees(speed_rad_s),
+    }

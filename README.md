@@ -1,6 +1,6 @@
 # LabAgent
 
-Pick a mode, press **Start**, and the SO-101 pours from one measuring cylinder into another. A phone beside the bench watches ArUco tags on the gripper and on each cylinder. LabAgent turns what the phone sees into small, simple arm moves (straight tool moves, one wrist roll, the gripper) and sends them through the RUA SDK. It never sends free-text tasks to an agent.
+Pick a mode, set the target volume, press **Start**, and the SO-101 pours from one measuring cylinder into another until the phone reads the target level in the receiving cylinder. A phone beside the bench watches ArUco tags on the gripper and on each cylinder. LabAgent turns what the phone sees into small, simple instructions ("Move gripper 12 mm forward, 3 mm left", "Tilt gripper 70° right", "Set gripper opening 0.80") and sends each one through **Hebbian RUA's agent tools**: the same `run_job` tool RUA's own agent calls, inside a recorded RUA agent task, so RUA history shows every instruction. The page lists the latest ones under *Sent to RUA*.
 
 **Stop** (top right) or **Esc** halts the arm where it is. Keep the physical cutoff within reach: a software stop can hold a tilted cylinder while liquid keeps flowing.
 
@@ -18,10 +18,11 @@ Pick a mode, press **Start**, and the SO-101 pours from one measuring cylinder i
    2. Rise clear, move above the source, lower, and move in to grasp.
    3. Close, then make a 10 mm test lift. LabAgent stops if the cylinder doesn't rise with the jaws.
    4. Lift to carry height and move over the target, with the side offset set for the pour.
-   5. Lower to pour height, tilt the wrist, wait, and return upright.
-   6. Carry the source back, set it down, release, and back away.
+   5. Lower until the source's base is just above the target's rim.
+   6. Pour in bursts: tilt, hold briefly, tilt back so the flow stops, let the surface settle for about 1 s, then read the target's level. Bursts get shorter as the level nears the target, and the tilt increases as the source empties. It stops within about 1 mL. The overshoot is saved (`.labagent/pour_memory.json`), so the next run stops slightly earlier.
+   7. Return upright, carry the source back, lower it gently onto the bench, and only then open the gripper. It never just lets go.
 
-   Each stage repeats *observe → compute the gap in the arm frame → one move* until the gap is under 3–4 mm.
+   Each stage repeats *observe → compute the gap in the arm frame → one move* until the gap is under 4–5 mm.
 
 **Safety limits**
 - Every move is at most 25 mm.
@@ -36,14 +37,15 @@ Pick a mode, press **Start**, and the SO-101 pours from one measuring cylinder i
 
 ## Bench setup
 
-- Print [tags.svg](http://127.0.0.1:8810/tags.svg) at 100% and check that each black square is **30 mm**. The sheet has tag 16 (gripper) and tags 18 and 19 (cylinders).
+- Tags are **20 mm**: tag 16 on the gripper, 18 on cylinder 1 and 19 on cylinder 2 (DICT_4X4_50). [tags.svg](http://127.0.0.1:8810/tags.svg) prints them at that size. If yours measure differently, set `tag_size_mm` in presets.json, since every depth reading depends on it.
 - **Tag 16 goes high on the gripper body**, facing the phone. It must not cover a cylinder tag when the jaws close.
-- **Tags 18 and 19 go low on the cylinders**, below where the jaws close, facing the phone. Keep tags flat on a stiff tab.
+- **Tags 18 and 19 go low on the cylinders** (on the base, below the 0 mL line), below where the jaws close, facing the phone. Keep tags flat on a stiff tab.
+- **Level box** (`bench.level` in presets.json, per cylinder, in mm on the cylinder, measured from the tag centre): `zero_mm` is the height of the 0 mL line, `top_mm` is the top of the box (keep it above the highest level you'll pour to, because the top rows are the air reference), `half_width_mm` is half the box width (inside the glass), and `ml_per_mm` is the scale (for example 100 mL over 180 mm = 0.56). The box and the reading are drawn on the camera view; check them with water before a run. For clear water, set `"mode": "stripes"` and put a vertically striped card behind the cylinder.
 - Stand the phone sideways to the bench at about cylinder height. It must see the gripper and both cylinders. Then don't move it: recalibrate if it moves.
 
 ## Run it
 
-The RUA SDK only ships for Linux and macOS, so on a Windows PC the arm server runs in WSL2. The browser and the phone bridge run on Windows.
+Use the same arm setup you already run: the teammate's `scripts/viewer.sh` and `scripts/console.sh`, which serve this page. RUA's Python SDK ships only for Linux and macOS, and its docs say Windows uses WSL2. If that setup already works on your PC, nothing new is needed.
 
 **1. WSL (Ubuntu)**, first time. Use Git, [uv](https://docs.astral.sh/uv/), Node 24 and pnpm 12.16.1, and follow the [RUA Cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md) for your assignment:
 
@@ -85,21 +87,22 @@ This runs a simulated arm and a virtual side-view phone with real rendered tags.
 ## Modes and settings
 
 Modes live in [labagent/presets.json](labagent/presets.json). To add one, copy an entry and change:
-- `source` and `target` (tag IDs);
-- `pour_height_mm` (source tag above target tag while pouring);
+- `source` and `target` (tag IDs; the target needs a `bench.level` box);
+- `target_ml` (the default target level, editable on the page before Start);
 - `side_offset_mm` (how far to the side of the target the source starts, so the lip ends over it);
-- `tilt_deg` (wrist roll; negative tilts right);
-- `pour_seconds` and `return_source`.
+- `tilt_direction` (-1 tilts right).
+
+The `pour` section holds the burst loop settings: start and maximum tilt, tilt step, burst lengths, settle time, the 1 mL tolerance and the burst limit.
 
 The `bench` section holds the shared limits:
 - tag IDs and sizes;
 - step cap, alignment tolerance and speed;
 - calibration move size;
-- carry height;
+- cylinder height and rim clearance (they set the pour and carry heights);
 - gripper open/close values and the held range;
 - the camera delay used to skip frames taken mid-move.
 
-Start with water over a tray and tune `pour_height_mm`, `side_offset_mm` and `tilt_deg` there.
+Start with water over a tray and tune `side_offset_mm`, `cylinder_height_mm` and the `pour` tilts there.
 
 ## Tests
 
@@ -107,4 +110,4 @@ Start with water over a tray and tune `pour_height_mm`, `side_offset_mm` and `ti
 uv run --locked python -m pytest -q
 ```
 
-`tests/test_auto.py` runs calibration and both phases of a pour on the simulated bench, with real ArUco rendering and detection. It also covers tag loss, jumping readings, Stop and the API.
+`tests/test_auto.py` runs calibration and a full pour to a target volume on the simulated bench, with real ArUco rendering, detection and level reading. It also covers tag loss, jumping readings, Stop and the API.

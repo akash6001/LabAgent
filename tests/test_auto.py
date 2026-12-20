@@ -28,7 +28,7 @@ def test_umeyama_recovers_a_similarity():
 def test_detection_gives_relative_positions_within_millimetres():
     world = World()
     img = cv2.imdecode(np.frombuffer(world.render(), np.uint8), cv2.IMREAD_GRAYSCALE)
-    found = tags.detect(img, {16: 30, 18: 30, 19: 30}, 66)
+    found = tags.detect(img, {16: 20, 18: 20, 19: 20}, 66)
     assert set(found) == {16, 18, 19}
     truth = {i: R_CAM.T @ (world.tag_pose(i)[0] - CAMERA) for i in found}
     for a, b in ((16, 18), (18, 19)):
@@ -38,7 +38,7 @@ def test_detection_gives_relative_positions_within_millimetres():
 
 
 def test_tag_sheet_is_svg():
-    svg = tags.sheet([16, 18, 19], {16: 30, 18: 30, 19: 30})
+    svg = tags.sheet([16, 18, 19], {16: 20, 18: 20, 19: 20})
     assert svg.startswith("<svg") and "ID 16" in svg and "ID 19" in svg
 
 
@@ -47,6 +47,7 @@ async def bench(tmp_path):
     robot = SimRobot(world)
     auto = Auto(tmp_path, lambda: robot)
     auto.bench["camera_delay_s"] = 0.12
+    auto.bench["pour"]["settle_s"] = 0.3
     task = asyncio.create_task(feed(auto, world, fps=40))
     await asyncio.sleep(0.2)
     return world, robot, auto, task
@@ -76,7 +77,7 @@ async def test_calibrate_then_pour_on_the_simulated_bench(tmp_path):
         roll_to = robot.roll_to
 
         async def watch_roll(radians, label="wrist roll"):
-            if label == "tilt to pour":
+            if label == "pour burst 1":
                 poured_at["source"] = world.cylinders[18].copy()
             await roll_to(radians, label)
 
@@ -89,11 +90,31 @@ async def test_calibrate_then_pour_on_the_simulated_bench(tmp_path):
         assert max(np.linalg.norm(b - a) for _, a, b in robot.moves) <= 0.0251
         # Poured above the target with the configured height and side offset.
         over = poured_at["source"] - world.cylinders[19]
-        assert 0.06 < over[2] < 0.08 and abs(math.hypot(*over[:2]) - 0.035) < 0.006
+        assert 0.128 < over[2] < 0.142 and abs(math.hypot(*over[:2]) - 0.035) < 0.006
+        # Poured to the target volume, read from the target's level.
+        assert abs(world.ml[19] - 20) < 2.5, world.ml
+        assert abs(auto.poured["final_ml"] - 20) < 1.5, auto.poured
+        assert any(t.startswith("Move gripper") for t in robot.sent)
         assert np.linalg.norm(world.cylinders[18] - home) < 0.006 and world.held is None
         assert world.roll == 0
     finally:
         task.cancel()
+
+
+def test_level_reads_the_simulated_cylinder():
+    from labagent import level
+
+    world = World()
+    world.ml[19] = 20.0
+    img = cv2.imdecode(np.frombuffer(world.render(), np.uint8), cv2.IMREAD_COLOR)
+    found = tags.detect(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), {19: 20}, 66)
+    spec = {"zero_mm": 15, "top_mm": 95, "half_width_mm": 7, "ml_per_mm": 0.5}
+    got = level.measure(img, found[19].corners, 20, spec)
+    assert got["ml"] is not None and abs(got["ml"] - 20) < 1.5, got
+    world.ml[19] = 0.0
+    img = cv2.imdecode(np.frombuffer(world.render(), np.uint8), cv2.IMREAD_COLOR)
+    empty = level.measure(img, found[19].corners, 20, spec)["ml"]
+    assert empty is None or empty < 2.5
 
 
 async def test_lost_tag_halts_without_further_motion(tmp_path):
