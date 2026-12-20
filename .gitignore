@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+.venv314/
+.tools/
+.labagent/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+*.log
+.coverage
+dist/
+*.egg-info/

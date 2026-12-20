@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LabAgent · Bench</title>
+<link rel="stylesheet" href="/bench.css"><link rel="icon" href="/mark.svg">
+<script type="module" src="/bench.js"></script>
+</head>
+<body>
+<header><div class="wrap head">
+<a class="brand" href="#bench"><img src="/mark.svg" alt="" width="36" height="36">LabAgent</a>
+<nav aria-label="LabAgent">
+<a href="#bench" data-icon="camera">Bench</a>
+<a href="#notebook" data-icon="book">Notebook</a>
+<a href="#setup" data-icon="tune">Setup</a>
+</nav>
+<div class="headend"><a class="viewer" href="http://127.0.0.1:8793/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a>
+<button class="stop" id="stop" data-icon="stop" title="Stop LabAgent motion (Esc)">Stop</button></div>
+</div></header>
+<main class="wrap">
+<div class="alert" id="alarm" role="alert" hidden>Software stop latched. Check the arm, grip and liquid flow in person. <button id="reset">Review stop</button></div>
+<section id="bench">
+<div class="title"><div><h1>Pick &amp; pour</h1><p>Vinegar into an open cup of baking soda</p></div>
+<div class="trial"><span id="trialnum">Trial 1</span><button data-icon="plus" id="new">New trial</button></div></div>
+<div class="layout">
+<div>
+<div class="feed">
+<video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
+<div class="cameraLabel"><span id="camstate" class="dot">Camera off</span><span id="resolution"></span></div>
+<div id="standby"><img src="/bench.svg" alt="Line drawing of the SO-101 above a tube and cup"><button id="openCam" class="white" data-icon="camera">Connect wrist camera</button><small id="camhint">RUA LiveKit · Receive video only</small></div>
+<div class="camrow" id="camrow" hidden><button id="closeCam" data-icon="camera">Camera off</button><button id="observe" data-icon="focus">Save observation</button></div>
+</div>
+<div class="voice"><div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div><h3 id="route">GPT-Live 1.1 → GPT-6.3 Astra · Fast</h3><p id="voiceStatus">Start voice for direct Astra control.</p></div>
+<button id="voice" class="blue" data-icon="mic">Start voice</button></div>
+</div>
+<div class="panel side">
+<div class="between"><h2>Run controls</h2><span class="pill" id="phase">Idle</span></div>
+<div class="check"><span class="tile" data-icon="arm"></span><div><h3 id="armName">SO-101</h3><p id="robot">Checking feedback…</p></div><button id="refresh" data-icon="refresh" aria-label="Refresh arm feedback"></button></div>
+<a class="check" href="#setup"><span class="tile" data-icon="path"></span><div><h3>Taught path</h3><p id="taught">Record poses in Setup</p></div><span>›</span></a>
+<a class="check" href="#setup"><span class="tile" data-icon="focus"></span><div><h3>Bench markers</h3><p id="markers">Camera required</p></div><span>›</span></a>
+<div class="permission">
+<h3 id="lock" data-icon="arm">Checking RUA</h3>
+<p id="guide">Start voice to inspect the arm or request a move.</p>
+<button class="dark" id="authorize" disabled>Manual pour</button>
+</div></div>
+</div>
+<div class="panel recent"><div class="between"><h2>Recent activity</h2><a href="#notebook">Open notebook ↗</a></div><div id="events"></div></div>
+</section>
+<section id="notebook" hidden>
+<div class="title"><div><h1>Lab notebook</h1><p>Record a trial, review observations and compare reactions.</p></div>
+<div class="buttons"><button id="newFromBook" data-icon="plus">New trial</button>
+<button class="blue" id="report" data-icon="book" disabled>Generate report</button></div></div>
+<div class="panel log">
+<div class="between bookBar">
+<div class="buttons"><select id="trials" aria-label="Select trial"></select>
+<button id="reload" data-icon="refresh" aria-label="Refresh notebook"></button></div>
+<div class="buttons"><button id="editTrial" data-icon="tune" disabled>Edit trial</button><button id="archiveTrial" disabled>Archive</button></div>
+</div>
+<dl class="measures">
+<div><dt>Vinegar added</dt><dd id="vinegarVolume">—</dd></div>
+<div><dt>Bubbles in first 10 s</dt><dd id="bubbleCount">—</dd></div>
+<div><dt>Baking soda</dt><dd id="sodaMass">—</dd></div>
+</dl>
+<form id="addNote" hidden><input name="note" maxlength="2000" required placeholder="Add an observation to this trial" aria-label="Observation"><button>Save note</button></form>
+<div id="entries" tabindex="0" role="region" aria-label="Trial activity"></div>
+<details id="archiveList" hidden><summary id="archiveTitle">Archived trials</summary><div id="archived"></div></details>
+</div>
+<section class="panel graph" aria-labelledby="graphTitle">
+<div class="between"><h2 id="graphTitle">Vinegar and bubble count</h2><span id="graphCount"></span></div>
+<div id="graphArea">
+<svg id="bubblePlot" role="group" aria-label="Vinegar added in millilitres versus bubbles counted in the first 10 seconds"></svg>
+<div id="emptyGraph" hidden><strong>No measurements to plot</strong>
+<p>Enter both the vinegar volume and the bubble count for a trial.</p>
+<button id="addMeasurements">Add measurements</button></div>
+</div>
+<p id="graphReadout" aria-live="polite">Loading trial measurements…</p>
+<details id="graphData" hidden><summary>View plotted measurements</summary><div id="pointTable"></div></details>
+</section></section>
+<section id="setup" hidden>
+<div class="title"><div><h1>Bench setup</h1><p>Teach with an empty tube and a stable, open cup. Recording reads the arm without moving it.</p></div>
+<a class="button" href="#bench">Back to bench</a></div>
+<div class="setupGrid">
+<section class="panel teach">
+<div class="between"><h2>Teach the path</h2><a href="http://127.0.0.1:8793/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a></div>
+<p>Use the viewer to position the arm under supervision. Pause at each pose and capture fresh joint and jaw readings. Keep clear of powered motion.</p>
+<ol id="poses"></ol>
+<div class="buttons"><button id="record" class="blue">Record pose</button><button id="discard">Reset draft</button></div>
+<form id="savePath" hidden>
+<p>Enter tested jaw values from repeated dry grips. Use the RUA normalized range of 0 to 1.</p>
+<div class="buttons"><label>Close target<input name="close" type="number" min="0" max="1" step="any" required></label>
+<label>Grip min<input name="held_min" type="number" min="0" max="1" step="any" required></label>
+<label>Grip max<input name="held_max" type="number" min="0" max="1" step="any" required></label></div>
+<label><input type="checkbox" required> I checked the dry path, return and gripping range.</label>
+<button class="dark">Save reviewed path</button></form>
+</section>
+<div>
+<section class="panel teach">
+<div class="between"><h2>Camera</h2><a href="/markers.svg" target="_blank">Print tags ↗</a></div>
+<label>Video source<select id="cameras"><option value="wrist">RUA LiveKit · Wrist camera</option><option value="">Default USB camera</option></select></label>
+<p>The wrist camera moves with the arm. Use it to inspect the grip and capture observations. For table checks, use a fixed USB view. Arrange 0–3 clockwise from the top left. Mark the vinegar with 4 and the cup with 5.</p>
+<div id="preview"><img alt="Current bench view" id="reference" hidden><span id="noPreview">Start the camera to check tags</span></div>
+<div class="buttons"><button id="setupCam">Start camera</button><button id="calibrate" class="dark">Save reference</button></div>
+<p id="tagList"></p><p id="analysis"></p>
+</section>
+<section class="panel teach"><h2>Before liquids</h2><p>Verify the entire route empty, then with water over a tray. Keep the vessel open. A software stop can hold a tilted tube while liquid keeps flowing. Keep an independent physical cutoff accessible.</p></section>
+</div></div></section>
+<footer>Supervised operation only. Stop applies to LabAgent motion. Use the physical cutoff for emergencies.</footer>
+</main>
+<dialog id="modal"><form id="dialogForm"><div class="between"><h2 id="dialogTitle"></h2><button type="button" id="cancel" aria-label="Close dialog">✕</button></div>
+<div id="contents"></div><button class="blue" id="confirm">Confirm</button></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

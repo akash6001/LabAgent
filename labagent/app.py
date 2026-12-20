@@ -1,0 +1,330 @@
+"""Run as one process bound to 127.0.0.1. The robot is never enabled on startup."""
+
+import asyncio
+import io
+import os
+import re
+import zipfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .arm import ArmError, _token
+from .bench import Bench
+from .telemetry import Telemetry
+
+PROJECT = Path(__file__).resolve().parent.parent
+
+
+async def wrist_access():
+    """Return a short-lived media grant, never the RUA access token."""
+    server = os.environ.get("RUA_API_URL", "").rstrip("/")
+    robot = os.environ.get("RUA_ROBOT", "")
+    if not server.startswith("https://") or not re.fullmatch(r"[a-zA-Z0-9_-]+", robot):
+        raise ArmError("Select the assigned robot first.")
+    headers = {"Authorization": "Bearer " + await _token(server), "X-Rua-Client-Version": "0.3.0"}
+    try:
+        async with httpx.AsyncClient(timeout=7) as client:
+            response = await client.get(
+                f"{server}/v1/robots/{robot}/media/access-token", headers=headers
+            )
+        response.raise_for_status()
+        rooms = response.json()["shared_cameras"]
+        name = os.getenv("RUA_CAMERA")
+        candidates = (
+            [r for r in rooms if r["name"] == name]
+            if name
+            else [r for r in rooms if "wrist" in r["name"].lower()]
+        )
+        if len(candidates) != 1:
+            raise ArmError("Choose the published wrist camera with RUA_CAMERA and restart.")
+        camera = candidates[0]
+        url = urlsplit(camera["server_url"])
+        if not isinstance(camera["token"], str) or not camera["token"].strip():
+            raise ArmError("Empty LiveKit camera grant. Reconnect RUA.")
+        if (
+            url.scheme != "wss"
+            or url.username is not None
+            or not (url.hostname or "").endswith(".livekit.cloud")
+        ):
+            raise ArmError("Unexpected LiveKit media origin.")
+        return {key: camera[key] for key in ("name", "server_url", "token")}
+    except (KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
+        raise ArmError(
+            "Cannot access the wrist camera. Check RUA Cloud sign-in and the published feed."
+        ) from exc
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: str
+    source: str = ""
+    operation: str = "pour"
+    checked: bool = False
+    pose: str = ""
+    close: float | None = None
+    held_min: float | None = None
+    held_max: float | None = None
+    note: str = Field(default="", max_length=2000)
+    mass: float | None = Field(default=None, gt=0)
+    trial: int | None = Field(default=None, gt=0)
+    entry_id: int | None = Field(default=None, gt=0)
+    title: str = Field(default="", max_length=160)
+    vinegar_ml: float | None = Field(default=None, ge=0)
+    bubbles: int | None = Field(default=None, strict=True, ge=0)
+
+
+def create_app(root: Path):
+    @asynccontextmanager
+    async def lifespan(app):
+        os.umask(0o077)
+        load_dotenv(PROJECT / ".env", interpolate=False)
+        load_dotenv(root / "robot.env", interpolate=False)
+        bench = app.state.bench = Bench(root)
+        app.state.telemetry = Telemetry()
+        stream = asyncio.create_task(app.state.telemetry.run())
+        watchdog = asyncio.create_task(bench.monitor())
+        first = asyncio.create_task(bench.probe())
+        try:
+            yield
+        finally:
+            if bench.busy:
+                try:
+                    await bench.stop("Console closing.")
+                finally:
+                    await asyncio.gather(bench.motion, return_exceptions=True)
+            await bench.live.close()
+            for task in (watchdog, first, stream):
+                task.cancel()
+            await asyncio.gather(watchdog, first, stream, return_exceptions=True)
+            bench.book.db.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        h = request.headers
+        if (
+            h.get("origin") not in (None, f"http://{h.get('host')}")
+            or h.get("sec-fetch-site") in ("cross-site", "same-site")
+            or (request.method != "GET" and h.get("x-labagent") != "1")
+        ):
+            return JSONResponse({"detail": "Open LabAgent directly on localhost."}, 403)
+        if int(h.get("content-length", 0)) > 4_000_000:
+            return Response(status_code=413)
+        reply = await call_next(request)
+        reply.headers["Cache-Control"] = "no-store"
+        reply.headers["X-Content-Type-Options"] = "nosniff"
+        reply.headers["X-Frame-Options"] = "DENY"
+        reply.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; media-src 'self' blob:; "
+            "worker-src 'self' blob:; connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        )
+        return reply
+
+    @app.exception_handler(ArmError)
+    @app.exception_handler(ValueError)
+    async def refuse(request, exc):
+        return JSONResponse({"detail": str(exc)}, 409)
+
+    @app.get("/api/state")
+    async def status():
+        b = app.state.bench
+        link = getattr(app.state, "telemetry", None)
+        return b.status() | {
+            "entries": b.book.entries(limit=12),
+            "link": link.snapshot() if link else None,
+        }
+
+    @app.get("/api/rua-camera")
+    async def camera(request: Request):
+        if request.headers.get("x-labagent") != "1":
+            raise HTTPException(403)
+        return await wrist_access()
+
+    @app.get("/vendor/livekit.js")
+    async def sdk():
+        bundle = PROJECT / ".tools/rua/node_modules/livekit-client/dist/livekit-client.esm.mjs"
+        if not bundle.exists():
+            raise HTTPException(503, "Build the RUA viewer first.")
+        return FileResponse(bundle, media_type="text/javascript")
+
+    @app.get("/api/notebook")
+    async def notebook(trial: int | None = None):
+        book = app.state.bench.book
+        trials = book.trials()
+        if trial is not None and not any(row["id"] == trial for row in trials):
+            raise HTTPException(404, "Trial is archived or unavailable.")
+        return {
+            "current": book.trial,
+            "trials": trials,
+            "archived": book.trials(archived=True),
+            "entries": book.entries(trial),
+            "points": book.chart_data(),
+        }
+
+    @app.get("/api/reports/{rid}/chart.svg")
+    async def chart(rid: int):
+        book = app.state.bench.book
+        if not book.get_report(rid) or not (svg := book.get_chart(rid)):
+            raise HTTPException(404, "Chart not found.")
+        return Response(svg, media_type="image/svg+xml")
+
+    @app.get("/api/reports/{rid}")
+    async def report(rid: int, download: bool = False):
+        book = app.state.bench.book
+        body = book.get_report(rid)
+        if body is None:
+            raise HTTPException(404, "Report not found.")
+        if not download:
+            return PlainTextResponse(body)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("report.md", body)
+            if svg := book.get_chart(rid):
+                archive.writestr("vinegar-bubbles.svg", svg)
+            for name in set(re.findall(r"\(evidence/([a-f0-9]{32}\.jpg)\)", body)):
+                archive.write(book.media / name, "evidence/" + name)
+        return Response(
+            buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="labagent-{rid}.zip"'},
+        )
+
+    @app.get("/api/evidence/{filename}")
+    async def evidence(filename: str):
+        path = app.state.bench.book.media / filename
+        if not re.fullmatch(r"[a-f0-9]{32}\.jpg", filename) or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, media_type="image/jpeg")
+
+    @app.get("/api/snapshot")
+    async def snapshot():
+        b = app.state.bench
+        b.check_camera()
+        return Response(b.frame, media_type="image/jpeg")
+
+    @app.post("/api/frame")
+    async def frame(request: Request):
+        b = app.state.bench
+        data = await request.body()
+        if not data.startswith(b"\xff\xd8") or len(data) > 4_000_000:
+            raise ValueError("Expected a JPEG frame up to 4 MB.")
+        await b.ingest(data, request.headers.get("x-camera-source", "usb"))
+        return {"tags": b.tags, "issue": b.issue}
+
+    @app.post("/api/live")
+    async def connect(request: Request):
+        if request.headers.get("x-labagent-voice") != "astra-v2":
+            raise HTTPException(409, "Refresh LabAgent for GPT-Live 1.1 and Astra direct control.")
+        b = app.state.bench
+        b.idle()
+        b.check_camera()
+        try:
+            answer = await b.live.connect((await request.body()).decode())
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return PlainTextResponse(answer)
+
+    @app.delete("/api/live")
+    async def disconnect():
+        b = app.state.bench
+        if b.source == "voice":
+            await b.interrupt("Operator ended the voice session.")
+        await b.live.close()
+        return {"closed": True}
+
+    @app.post("/api/command")
+    async def command(cmd: Command):
+        b = app.state.bench
+        action = cmd.action
+        if action == "stop":
+            return await b.stop("Operator pressed Stop.")
+        if action == "probe":
+            await b.probe()
+            return b.device
+        if action == "observe":
+            return b.observe()
+        if action == "report":
+            return {"report_id": b.book.report(cmd.trial)}
+        if action == "note" and cmd.note.strip():
+            if cmd.trial is not None and not any(t["id"] == cmd.trial for t in b.book.trials()):
+                raise ValueError("Select an active trial.")
+            entry = b.book.add("note", cmd.note.strip(), trial=cmd.trial)
+            return {"message": "Observation saved.", "entry_id": entry}
+        if action in {"update_note", "delete_note"} and cmd.entry_id:
+            if action == "update_note":
+                b.book.update_note(cmd.entry_id, cmd.note.strip())
+            else:
+                b.book.delete_note(cmd.entry_id)
+            return {"message": "Note updated." if action == "update_note" else "Note deleted."}
+        if action == "pour":
+            b.start("panel")
+            return {"message": "Starting the taught sequence."}
+        if action == "approve" and cmd.checked and cmd.source == "panel" and not b.live.connected:
+            await b.approve(cmd.source, cmd.operation)
+            return {"message": f"Authorized one {cmd.source} {cmd.operation}."}
+        b.idle()
+        if action == "reset" and cmd.checked and b.latched:
+            b.latched = False
+            b.phase = "Idle"
+            b.book.add("reset", "Operator cleared the software stop. Waiting for a new command.")
+        elif action in {"new", "update_trial", "archive", "restore"}:
+            previous = b.book.trial
+            fields = {
+                "title": cmd.title.strip(),
+                "mass": cmd.mass,
+                "vinegar_ml": cmd.vinegar_ml,
+                "bubbles": cmd.bubbles,
+            }
+            if action == "new":
+                b.book.new(**fields)
+            elif cmd.trial is None:
+                raise ValueError("Select a trial.")
+            elif action == "update_trial":
+                b.book.update_trial(cmd.trial, **fields)
+            else:
+                b.book.archive(cmd.trial, archived=action == "archive")
+            if b.book.trial != previous:
+                b.baseline = None
+                b.analysis = {}
+                b.levels.clear()
+        elif action == "calibrate":
+            b.calibrate()
+        elif action == "record":
+            b.teaching = True
+            try:
+                await b.teacher.record(cmd.pose)
+                b.book.add("setup", f"Recorded {cmd.pose} from RUA feedback.")
+            finally:
+                b.teaching = False
+        elif action == "discard":
+            b.teacher.reset()
+        elif action == "save" and cmd.checked:
+            if None in (cmd.close, cmd.held_min, cmd.held_max):
+                raise ValueError("All three jaw values are required.")
+            b.teacher.save(cmd.close, cmd.held_min, cmd.held_max)
+            b.book.add("setup", "Reviewed path saved. Waiting for a new command.")
+        else:
+            raise ValueError("Unavailable action or missing operator check.")
+        return b.status()
+
+    @app.get("/markers.svg")
+    async def markers():
+        return FileResponse(PROJECT / "docs/markers.svg", media_type="image/svg+xml")
+
+    app.mount("/", StaticFiles(directory=PROJECT / "static", html=True))
+    return app
+
+
+app = create_app(PROJECT / ".labagent")
