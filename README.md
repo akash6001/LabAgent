@@ -39,8 +39,9 @@ Pick a mode, set the target volume, press **Start**, and the SO-101 pours from o
 
 - Tags are **20 mm**: tag 16 on the gripper, 18 on cylinder 1 and 19 on cylinder 2 (DICT_4X4_50). [tags.svg](http://127.0.0.1:8810/tags.svg) prints them at that size. If yours measure differently, set `tag_size_mm` in presets.json, since every depth reading depends on it.
 - **Tag 16 goes high on the gripper body**, facing the phone. It must not cover a cylinder tag when the jaws close.
-- **Tags 18 and 19 go low on the cylinders** (on the base, below the 0 mL line), below where the jaws close, facing the phone. Keep tags flat on a stiff tab.
-- **Level box** (`bench.level` in presets.json, per cylinder, in mm on the cylinder, measured from the tag centre): `zero_mm` is the height of the 0 mL line, `top_mm` is the top of the box (keep it above the highest level you'll pour to, because the top rows are the air reference), `half_width_mm` is half the box width (inside the glass), and `ml_per_mm` is the scale (for example 100 mL over 180 mm = 0.56). The box and the reading are drawn on the camera view; check them with water before a run. For clear water, set `"mode": "stripes"` and put a vertically striped card behind the cylinder.
+- **Tags 18 and 19 go near the top of the cylinders**, just under the rim and above where the jaws close, facing the phone. Keep tags flat on a stiff tab. The grasp point is taught during calibration, so it works wherever the tags sit, as long as both cylinders carry them at the same height.
+- **Heights** (`bench` in presets.json, both measured from the tag centre): `tag_to_rim_mm` (up to the rim) and `tag_to_base_mm` (down to the cylinder's foot, which sits below the 0 mL line). Pouring holds the source's tag `tag_to_base_mm + tag_to_rim_mm + rim_clearance_mm` above the target's tag, so its base clears the rim.
+- **Level box** (`bench.level` in presets.json, per cylinder, in mm on the cylinder, measured upward from the tag centre, so negative means below it): `zero_mm` is the height of the 0 mL line, `top_mm` is the top of the box (keep it above the highest level you'll pour to, because the top rows are the air reference), `half_width_mm` is half the box width (inside the glass), and `ml_per_mm` is the scale (for example 100 mL over 180 mm = 0.56). The box and the reading are drawn on the camera view; check them with water before a run. For clear water, set `"mode": "stripes"` and put a vertically striped card behind the cylinder.
 - Stand the phone sideways to the bench at about cylinder height. It must see the gripper and both cylinders. Then don't move it: recalibrate if it moves.
 
 ## Run it
@@ -98,11 +99,13 @@ The `bench` section holds the shared limits:
 - tag IDs and sizes;
 - step cap, alignment tolerance and speed;
 - calibration move size;
-- cylinder height and rim clearance (they set the pour and carry heights);
+- tag-to-rim and tag-to-base heights and rim clearance (they set the pour and carry heights);
 - gripper open/close values and the held range;
 - the camera delay used to skip frames taken mid-move.
 
-Start with water over a tray and tune `side_offset_mm`, `cylinder_height_mm` and the `pour` tilts there.
+Start with water over a tray and tune `side_offset_mm`, `tag_to_base_mm` and the `pour` tilts there.
+
+Current values for the 50 mL cylinders: the 0 mL line is 147 mm below the tag centre and the 50 mL line is 35 mm below it, so `zero_mm` is -147, `ml_per_mm` is 50/112 = 0.446 and `top_mm` is -22 (above the 50 mL line, under the tag). `tag_to_rim_mm` 10 and `tag_to_base_mm` 165 are estimates: measure them.
 
 ## Tests
 

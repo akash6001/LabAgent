@@ -10,7 +10,7 @@ import pytest
 
 from labagent import app, tags
 from labagent.auto import Auto, Halt
-from labagent.sim import CAMERA, R_CAM, SimRobot, World, feed
+from labagent.sim import CAMERA, R_CAM, SIM_BENCH, SimRobot, World, feed
 
 LOCAL = {"x-labagent": "1"}
 
@@ -46,6 +46,7 @@ async def bench(tmp_path):
     world = World()
     robot = SimRobot(world)
     auto = Auto(tmp_path, lambda: robot)
+    auto.bench.update(SIM_BENCH)
     auto.bench["camera_delay_s"] = 0.12
     auto.bench["pour"]["settle_s"] = 0.3
     task = asyncio.create_task(feed(auto, world, fps=40))

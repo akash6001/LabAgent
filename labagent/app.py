@@ -32,11 +32,12 @@ def create_app(root: Path, *, sim: bool | None = None):
     sim = os.getenv("LABAGENT_SIM") == "1" if sim is None else sim
     world = None
     if sim:
-        from .sim import SimRobot, World
+        from .sim import SIM_BENCH, SimRobot, World
 
         world = World()
         robot = SimRobot(world, delay=0.25)
         auto = Auto(root, lambda: robot)
+        auto.bench.update(SIM_BENCH)
     else:
         from .robot import RuaRobot
 

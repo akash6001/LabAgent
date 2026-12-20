@@ -10,7 +10,8 @@
     "calibration_move_mm": 25,
     "approach_back_mm": 60,
     "carry_clearance_mm": 20,
-    "cylinder_height_mm": 120,
+    "tag_to_base_mm": 165,
+    "tag_to_rim_mm": 10,
     "rim_clearance_mm": 15,
     "gripper_open": 0.8,
     "gripper_close": 0.0,
@@ -21,8 +22,8 @@
     "camera_delay_s": 0.6,
     "upright_tolerance_deg": 6,
     "level": {
-      "18": {"zero_mm": 15, "top_mm": 95, "half_width_mm": 7, "ml_per_mm": 0.5, "mode": "plain"},
-      "19": {"zero_mm": 15, "top_mm": 95, "half_width_mm": 7, "ml_per_mm": 0.5, "mode": "plain"}
+      "18": {"zero_mm": -147, "top_mm": -22, "half_width_mm": 6, "ml_per_mm": 0.4464, "mode": "plain"},
+      "19": {"zero_mm": -147, "top_mm": -22, "half_width_mm": 6, "ml_per_mm": 0.4464, "mode": "plain"}
     }
   },
   "pour": {

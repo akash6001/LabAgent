@@ -25,7 +25,16 @@ GRIP_TAG = np.array([0.0, -0.035, 0.05])  # gripper tag centre relative to the t
 CYL_TAG = np.array([0.0, -0.016, -0.04])  # cylinder tag relative to its grasp point
 CYL_HEIGHT, GRASP_Z = 0.12, 0.06
 TAG_SIZE = 0.02
-ZERO_Z, ML_PER_MM = 0.035, 0.5  # 0 mL line above the foot; matches bench.level in presets.json
+ZERO_Z, ML_PER_MM = 0.035, 0.5  # 0 mL line above the foot
+# The simulated cylinders carry their tag low (the real bench has it near the rim), so the sim uses
+# its own geometry in place of the bench values from presets.json.
+SIM_BENCH = {
+    "tag_to_base_mm": 20,
+    "tag_to_rim_mm": 100,
+    "level": {
+        i: {"zero_mm": 15, "top_mm": 95, "half_width_mm": 7, "ml_per_mm": ML_PER_MM} for i in (18, 19)
+    },
+}
 
 
 def _rot(axis, angle):

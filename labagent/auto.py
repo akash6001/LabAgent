@@ -717,8 +717,9 @@ class Auto:
             # Approach: up, over, down, in.
             self._step("approach", "active")
             await self._grip(b["gripper_open"], "open gripper")
-            # Pour with the source's base just above the target's rim; carry a little higher.
-            pour_height = (b["cylinder_height_mm"] + b["rim_clearance_mm"]) / 1000
+            # Both tags sit at the same height on identical cylinders. Pour with the source's base
+            # just above the target's rim: source tag above target tag by tag->base + tag->rim.
+            pour_height = (b["tag_to_base_mm"] + b["tag_to_rim_mm"] + b["rim_clearance_mm"]) / 1000
             carry = pour_height + b["carry_clearance_mm"] / 1000
 
             def grasp_point(o):

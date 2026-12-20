@@ -1,8 +1,9 @@
 """Liquid level in an upright measuring cylinder, read from the side by the phone.
 
 The level box hangs off the cylinder's own ArUco tag, so it follows the cylinder in the image.
-Its size is in millimetres on the cylinder (bench.level in presets.json): from zero_mm (the 0 mL
-line) to top_mm above the tag centre, half_width_mm either side. Inside the box each row is
+Its size is in millimetres on the cylinder (bench.level in presets.json), measured upward from the
+tag centre (negative = below the tag): from zero_mm (the 0 mL line) to top_mm, half_width_mm either
+side. Inside the box each row is
 compared with the air rows at the top; the liquid surface is where that difference steps up.
 Rows convert to mL with ml_per_mm. Same method as rua_web/level.py, tied to the tag.
 """
