@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RUA · SO-101 lab arm</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <span class="brand">RUA <small>SO-101 lab arm</small></span>
+  <span id="chips"></span>
+</header>
+
+<main>
+  <!-- LEFT: MuJoCo -->
+  <section id="simPane" class="pane">
+    <div class="paneHead"><h2>Simulation</h2><span id="simInfo" class="muted"></span></div>
+    <div class="viewport" id="simView">
+      <img id="simImg" alt="MuJoCo view" draggable="false">
+      <div class="placeholder" id="simPh"><b>Simulation not running</b><span></span></div>
+      <div class="hint">drag: orbit · wheel: zoom · double-click: reset</div>
+    </div>
+  </section>
+
+  <!-- RIGHT: camera + measurements -->
+  <section id="right">
+    <div class="pane" id="camPane">
+      <div class="paneHead">
+        <h2>Camera</h2>
+        <span id="camTabs"></span>
+        <span class="tools">
+          <button id="drawBtn" title="Drag a box over the inside of the beaker: bottom edge = inner bottom, top edge = the ml_top mark">Draw beaker box</button>
+          <button id="clearBtn" class="ghost">Clear</button>
+        </span>
+      </div>
+      <div class="viewport cam" id="camView">
+        <img id="camImg" alt="camera" draggable="false">
+        <canvas id="roiCanvas"></canvas>
+        <div class="placeholder" id="camPh"><b>No camera</b><span></span></div>
+      </div>
+      <div class="row small">
+        <label><input type="checkbox" data-ov="tags" checked> ArUco tags</label>
+        <label><input type="checkbox" data-ov="level" checked> level</label>
+        <label><input type="checkbox" data-ov="tilt" checked> tilt</label>
+        <span class="seg" id="modeSeg">
+          <button data-mode="plain">plain</button><button data-mode="stripes">stripes</button>
+        </span>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="label">Beaker level</div>
+        <div class="big"><span id="mlVal">–</span> <small>ml</small></div>
+        <div class="muted small" id="mlNote"></div>
+      </div>
+      <div class="card">
+        <div class="label">Beaker tilt</div>
+        <div class="big"><span id="tiltVal">–</span> <small>°</small></div>
+        <div class="muted small" id="tiltNote">needs a tag on the beaker</div>
+      </div>
+    </div>
+
+    <div class="pane" id="stagePane">
+      <div class="paneHead"><h2>Stage</h2><span class="muted small" id="stageRule"></span></div>
+      <div class="stages" id="stageBtns"></div>
+      <div id="stageHint" class="small"></div>
+      <div class="row">
+        <button id="okBtn" class="good">✓ success</button>
+        <button id="failBtn" class="bad">✗ fail</button>
+        <button id="undoBtn" class="ghost">undo</button>
+        <span id="dots"></span>
+      </div>
+      <div id="measureBox">
+        <div class="row">
+          <button id="initBtn">Initial level</button>
+          <button id="finalBtn">Final level</button>
+          <input id="actualMl" type="number" step="0.1" placeholder="true ml (optional)" title="Volume measured another way (measuring cylinder / scale): logs the error">
+        </div>
+        <table class="small"><tbody>
+          <tr><td>initial</td><td id="iniVal">–</td><td>final</td><td id="finVal">–</td><td>poured</td><td id="pourVal">–</td></tr>
+        </tbody></table>
+        <div class="small" id="accBox"></div>
+      </div>
+    </div>
+
+    <details class="pane small">
+      <summary>Beaker box settings</summary>
+      <div class="grid2">
+        <label>ml at box top <input id="mlTop" type="number" step="1"></label>
+        <label>ml at box bottom <input id="mlBottom" type="number" step="1"></label>
+        <label>beaker tag id <input id="beakerTag" type="number" min="0" max="49" placeholder="none"></label>
+        <label>min contrast <input id="minContrast" type="number" step="0.5"></label>
+      </div>
+      <p class="muted">Draw the box over the inside of the beaker: bottom edge on the inner bottom, top edge on a mark whose ml you know,
+      above the highest level. With a beaker tag visible while drawing, the box follows the beaker and tilt is measured.</p>
+    </details>
+
+    <details class="pane small" id="sysBox">
+      <summary>System status</summary>
+      <div id="sysList"></div>
+    </details>
+  </section>
+</main>
+
+<footer>
+  <form id="promptForm" autocomplete="off">
+    <span class="stageTag" id="promptStage"></span>
+    <input id="prompt" placeholder="Tell the agent what to do, e.g. “pick up the beaker at tag 3”">
+    <button type="submit" id="sendBtn">Send</button>
+    <button type="button" id="stopBtn" class="stop">STOP</button>
+  </form>
+  <details id="logBox"><summary id="logLast">agent log</summary><div id="log"></div></details>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

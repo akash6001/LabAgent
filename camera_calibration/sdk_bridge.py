@@ -1,8 +1,9 @@
 """Where the vision module meets the robot SDK.  *** STUBS: fill in once the SDK lands ***
 
 vision.py does not import the SDK. This file is the only place that should. The
-Hebbian RUA SDK was not available when this was written, so the two functions
-marked TODO(SDK) below raise NotImplementedError until someone wires them in.
+Hebbian RUA SDK was not available when this was written, so the functions
+marked TODO(SDK) below raise NotImplementedError until someone wires them in;
+callers (web UI, agent tools) treat NotImplementedError as "not connected yet".
 
 What the agent's tools can use today (works without the SDK, USB camera via OpenCV):
 
@@ -14,6 +15,10 @@ What the agent's tools can use today (works without the SDK, USB camera via Open
 and once the TODOs are filled in:
 
     move_tip_to_tag(3, z=20)   # look, then move the gripper tip above tag 3
+
+TODO(SDK) list (search for it):  1 get_sdk_frame   2 move_tip_to   3 get_joint_positions
+                                 4 run_agent, stop_arm
+The web UI (rua_web/) calls 3 and 4 and works without them (placeholders).
 """
 import vision
 
@@ -50,9 +55,56 @@ def move_tip_to(x, y, z, yaw_deg=None):
 
 
 # ---------------------------------------------------------------------------
+# TODO(SDK) 3: joint angles (used by the web UI's MuJoCo view to mirror the real arm)
+# ---------------------------------------------------------------------------
+def get_joint_positions():
+    """Return the arm's current joint angles in RADIANS, either as a list in this order or a dict:
+    shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper
+    (MuJoCo Menagerie so101.xml joint names and zero pose; convert from the SDK's units/offsets here)."""
+    raise NotImplementedError("TODO(SDK): return the arm's joint angles (rad) for the MuJoCo view")
+
+
+# ---------------------------------------------------------------------------
+# TODO(SDK) 4: the agent (prompt bar of the web UI) and stopping the arm
+# ---------------------------------------------------------------------------
+def run_agent(prompt, context, log):
+    """Run the agent on `prompt`. Called in a background thread by the web UI.
+
+    context: dict with the UI's current stage (1-4), stage name, beaker level/tilt and the visible tags,
+             so the agent knows what is being tested.
+    log(text): call it to show progress lines in the UI's agent log.
+    Return a short final answer (str). The agent's tools can use find_tags(), locate_tag(),
+    pixel_to_arm(), move_tip_to() and measure_level() from this module.
+    """
+    raise NotImplementedError("TODO(SDK): hand the prompt to the agent (teammate's code)")
+
+
+def stop_arm():
+    """Stop the agent and hold the arm where it is (the UI's STOP button). Must be fast and safe."""
+    raise NotImplementedError("TODO(SDK): stop the agent and hold / disable the arm")
+
+
+# ---------------------------------------------------------------------------
 # Ready-made tools (no SDK needed for the vision part)
 # ---------------------------------------------------------------------------
 _vision = None
+_level = None        # set by the web UI: callable -> latest beaker level dict
+
+
+def set_vision(v):
+    """Share an already-open Vision (the web UI does this so the camera is opened only once)."""
+    global _vision
+    _vision = v
+
+
+def set_level_source(fn):
+    global _level
+    _level = fn
+
+
+def measure_level():
+    """Latest beaker measurement from the web UI: {"ml", "ml_smooth", "tilt_deg", "ok", "note"}, or None."""
+    return None if _level is None else _level()
 
 
 def get_vision():

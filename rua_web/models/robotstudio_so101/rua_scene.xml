@@ -1,0 +1,29 @@
+<!-- RUA lab scene: SO-101 (MuJoCo Menagerie, Apache-2.0) + table + beaker. Used by rua_web/sim.py. -->
+<mujoco model="rua_scene">
+  <include file="so101.xml"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.35 0.35 0.35" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="150" elevation="-25" offwidth="1600" offheight="1200"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.22 0.25 0.3" rgb2="0.05 0.06 0.08" width="512" height="3072"/>
+    <texture type="2d" name="table" builtin="checker" mark="edge" rgb1="0.78 0.78 0.75" rgb2="0.72 0.72 0.7"
+      markrgb="0.6 0.6 0.6" width="300" height="300"/>
+    <material name="table" texture="table" texuniform="true" texrepeat="10 10" reflectance="0.05"/>
+    <material name="glass" rgba="0.75 0.88 1 0.25"/>
+    <material name="liquid" rgba="0.15 0.45 0.95 0.75"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 2" dir="0 0 -1" directional="true"/>
+    <geom name="table" size="0 0 0.05" type="plane" material="table"/>
+    <!-- beaker: mocap, moved by sim.py to the tag position when the table map is loaded -->
+    <body name="beaker" mocap="true" pos="0.25 0.10 0">
+      <geom name="beaker_glass" type="cylinder" size="0.03 0.05" pos="0 0 0.05" material="glass" contype="0" conaffinity="0"/>
+      <geom name="beaker_liquid" type="cylinder" size="0.027 0.02" pos="0 0 0.02" material="liquid" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -66,3 +66,7 @@ because only one program can hold a USB camera at a time.
 | `vision.py` | importable module: calibration, tags, pixel -> arm |
 | `sdk_bridge.py` | SDK stubs + agent tool functions |
 | `test_synthetic.py` | rendered-camera test of the whole chain |
+
+## Web interface
+`rua_web/` (next to this folder in the LabAgent repo) is the browser UI: MuJoCo view, this camera with tag and
+beaker-level overlays, the pick-up / pour / measure stages and the agent prompt. See `rua_web/README.md`.
