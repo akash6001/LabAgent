@@ -26,6 +26,14 @@ PHONE_SECONDS = 1.5
 UP = np.array([0.0, 0.0, 1.0])
 
 
+def _jsonable(v):
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, np.generic):
+        return v.item()
+    return str(v)
+
+
 def tagmod_img(jpeg):
     return tagmod.decode(jpeg, color=True)
 
@@ -148,6 +156,7 @@ class Auto:
         self.target_ml = None
         self.pose = None  # last arm reading, for the mini arm view
         self.cyl_arm = {}  # last known cylinder grasp points in the arm frame (mm)
+        self.held = None  # the cylinder in the jaws, for the 3D view
         self.sent = []  # instructions sent to RUA in the current or last task
         memory = root / "pour_memory.json"
         self.memory_path = memory
@@ -167,11 +176,49 @@ class Auto:
     def say(self, text):
         self.message = text
         self.log = (self.log + [{"t": time.strftime("%H:%M:%S"), "text": text}])[-8:]
+        self.record("message", text=text)
 
     def _step(self, key, status):
         for s in self.steps:
             if s["id"] == key:
                 s["status"] = status
+                self.record("step", step=s["label"], status=status)
+
+    # ---------- run log: one JSON-lines file per Start, in .labagent/runs/ ----------
+    def _open_runlog(self, preset, target_ml):
+        runs = self.root / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = runs / f"{stamp}_{preset['id']}.jsonl"
+        n = 1
+        while path.exists():
+            n += 1
+            path = runs / f"{stamp}_{preset['id']}_{n}.jsonl"
+        self.runlog = path.open("w", encoding="utf-8")
+        self.runlog_path = path
+        self.record(
+            "start",
+            mode=preset["name"],
+            preset=preset["id"],
+            target_ml=target_ml,
+            calibration=self.cal.data if self.cal else None,
+            bench={k: v for k, v in self.bench.items() if k != "level"},
+        )
+
+    def record(self, kind, **data):
+        f = getattr(self, "runlog", None)
+        if f is None or f.closed:
+            return
+        line = {"t": time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}", "kind": kind}
+        f.write(json.dumps(line | data, default=_jsonable) + "\n")
+        f.flush()
+
+    def _close_runlog(self, outcome):
+        f = getattr(self, "runlog", None)
+        if f is None or f.closed:
+            return
+        self.record("end", outcome=outcome, message=self.message)
+        f.close()
 
     def state(self):
         return {
@@ -190,6 +237,10 @@ class Auto:
             "presets": [{"id": p["id"], "name": p["name"]} for p in self.presets.values()],
             "preset": self.preset,
             "target_ml": self.target_ml,
+            "held": self.held,
+            "runlog": None
+            if getattr(self, "runlog_path", None) is None
+            else str(self.runlog_path.relative_to(self.root.parent)),
             "presets_full": {
                 p["id"]: {"target_ml": p["target_ml"], "target": p["target"]}
                 for p in self.presets.values()
@@ -286,7 +337,9 @@ class Auto:
                     lv = await asyncio.to_thread(self._level, tagmod_img(jpeg), found[cid])
                     values.append(lv["ml"] or 0.0)
             await asyncio.sleep(0.03)
-        return float(np.median(values))
+        ml = float(np.median(values))
+        self.record("level", cylinder=cid, ml=round(ml, 2), samples=[round(v, 2) for v in values])
+        return ml
 
     async def read(self):
         self.pose = await self.robot.read()
@@ -357,18 +410,25 @@ class Auto:
             await self._move_to(here + (gap if dist <= cap else gap * cap / dist), label, speed)
         raise Halt(f"{label}: too many steps. Check the arm.")
 
+    def _sent(self):
+        sent = list(getattr(self.robot, "sent", []))
+        if sent:
+            self.record("rua", command=sent[-1])
+        self.sent = sent
+
     async def _move_to(self, xyz, label, speed=None):
         await self.robot.move_to(xyz, label, speed=speed)
-        self.sent = list(getattr(self.robot, "sent", []))
+        self._sent()
         self.pose = await self.robot.read()
+        self.record("arm", tcp_mm=(self.pose.xyz * 1000).round(1).tolist())
 
     async def _roll_to(self, radians, label):
         await self.robot.roll_to(radians, label)
-        self.sent = list(getattr(self.robot, "sent", []))
+        self._sent()
 
     async def _grip(self, opening, label):
         await self.robot.grip(opening, label)
-        self.sent = list(getattr(self.robot, "sent", []))
+        self._sent()
 
     async def _wait(self, text, action="Continue"):
         self.prompt = {"text": text, "action": action}
@@ -397,6 +457,7 @@ class Auto:
         try:
             await coro
         except asyncio.CancelledError:
+            self.mode = "stopped"  # stop() finishes the log once the brake is confirmed
             raise
         except Halt as exc:
             self.mode = "error"
@@ -412,6 +473,8 @@ class Auto:
             for s in self.steps:
                 if s["status"] == "active":
                     s["status"] = "failed" if self.mode in ("error", "stopped") else s["status"]
+            if self.mode != "stopped":
+                self._close_runlog(self.mode)
 
     async def stop(self):
         robot, task = self.robot, self.task
@@ -431,6 +494,7 @@ class Auto:
             if s["status"] == "active":
                 s["status"] = "failed"
         self.say(error or "Stopped. The arm holds where it is. Check the bench before starting again.")
+        self._close_runlog("stopped")
         return error
 
     # ---------- calibration ----------
@@ -588,6 +652,7 @@ class Auto:
             raise ValueError("Set a target volume between 0 and 1000 mL.")
         self.preset, self.target_ml = preset_id, target
         self._launch("running", self._run(p, target), RUN_STEPS)
+        self._open_runlog(p, target)
 
     async def _align(self, label, error, tolerance=None, max_step=None, iterations=24, speed=None):
         """Repeat: observe, error in the arm frame (m), one capped move. error(obs) -> vector."""
@@ -600,6 +665,12 @@ class Auto:
             obs = await self.observe(self._ids, frames=frames)
             err = error(obs)
             dist = float(np.linalg.norm(err))
+            self.record(
+                "align",
+                stage=label,
+                gap_mm=(err * 1000).round(1).tolist(),
+                tags_cam_mm={i: (o.position * 1000).round(1).tolist() for i, o in obs.items()},
+            )
             self.say(f"{label}: {dist * 1000:.0f} mm to go")
             if dist <= tol:
                 return obs
@@ -737,6 +808,7 @@ class Auto:
 
             self._step("grasp", "active")
             await self._grip(b["gripper_close"], "close gripper")
+            self.held = src
             opening = (await self.read()).opening
             if not b["held_min"] <= opening <= b["held_max"]:
                 raise Halt(
@@ -798,6 +870,7 @@ class Auto:
                 speed=b["slow_speed_rad_s"],
             )
             await self._grip(b["gripper_open"], "release on the bench")
+            self.held = None
             pose = await self.read()
             await self.move(pose.xyz - back, "back away")
             self._step("return", "done")

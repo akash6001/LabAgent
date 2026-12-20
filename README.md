@@ -107,6 +107,17 @@ Start with water over a tray and tune `side_offset_mm`, `tag_to_base_mm` and the
 
 Current values for the 50 mL cylinders: the 0 mL line is 147 mm below the tag centre and the 50 mL line is 35 mm below it, so `zero_mm` is -147, `ml_per_mm` is 50/112 = 0.446 and `top_mm` is -22 (above the 50 mL line, under the tag). The tag centre is 15 mm below the rim (`tag_to_rim_mm`) and 165 mm above the foot (`tag_to_base_mm`), so pouring holds the source tag 195 mm above the target tag.
 
+## Run logs
+
+Every press of **Start** writes one file to `.labagent/runs/<date-time>_<mode>.jsonl`, one JSON object per line:
+- `start`: the mode, target mL, the calibration in use and the bench settings;
+- `step` and `message`: progress, with times;
+- `align`: each gap measured in the arm frame, plus the raw tag positions;
+- `rua`: every instruction sent to RUA;
+- `arm`: where the tool ended up after each move;
+- `level`: each level reading, with its samples;
+- `end`: done, error, or stopped, with the reason.
+
 ## Tests
 
 ```bash
