@@ -91,6 +91,20 @@ async def test_browser_gap_uses_acquisition_time_and_rejects_replayed_frame(feed
     bench.ingest.assert_awaited_once()
 
 
+async def test_restart_can_restore_wrist_view_during_stop_without_overriding_usb(feed):
+    from unittest.mock import AsyncMock
+
+    bench = feed.bench
+    bench.input, bench.camera, bench.latched = None, None, True
+    bench.sighted = 0
+    bench.ingest = AsyncMock()
+    assert await feed.camera.refresh_wrist()
+    assert bench.latched
+    bench.input = "usb"
+    assert not await feed.camera.refresh_wrist()
+    bench.ingest.assert_awaited_once_with(feed.wrist, "wrist", captured=pytest.approx(19.9))
+
+
 async def test_read_only_disabled_arm_accepts_clock_corrected_pair(feed):
     assert await feed.camera.sample() == (feed.wrist, feed.phone, feed.session, feed.link)
     assert feed.requests == ["/api/session", "/api/cameras/wrist_cam", "/api/session"]

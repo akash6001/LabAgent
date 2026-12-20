@@ -361,13 +361,25 @@ class Bench:
         return {"message": "Software stop latched. Check the arm. No automatic restart."}
 
     async def wrist_watch(self):
+        next_idle_check = 0.0
         while True:
             await asyncio.sleep(0.18)
+            now = time.monotonic()
+            idle = (
+                not self.busy
+                and not self.approving
+                and not self.teaching
+                and not self.approved_until
+                and not self.camera
+                and self.input in (None, "wrist")
+                and now >= next_idle_check
+            )
             if (
-                (self.viewer_preparing or self.viewer_running)
+                (idle or self.viewer_preparing or self.viewer_running)
                 and self.refresh_wrist
-                and time.monotonic() - self.sighted > 0.65
+                and now - self.sighted > 0.65
             ):
+                next_idle_check = now + 1
                 await self.refresh_wrist()
 
     async def monitor(self):

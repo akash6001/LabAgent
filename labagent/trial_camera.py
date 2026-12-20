@@ -84,7 +84,9 @@ class TrialCamera:
     async def refresh_wrist(self):
         """Bridge a browser upload gap using the same recorded RUA wrist camera."""
         bench = self.bench
-        if bench.latched or bench.input != "wrist" or bench.camera:
+        # Keep viewing available during inspection, even before browser upload
+        # resumes after restart. This path never authorizes or resumes motion.
+        if bench.input not in (None, "wrist") or bench.camera:
             return False
         previous = bench.sighted
         try:
@@ -110,8 +112,8 @@ class TrialCamera:
                     or not 0 <= age < 0.75
                     or acquired <= previous
                     or bench.sighted != previous
-                    or bench.latched
-                    or bench.input != "wrist"
+                    or bench.input not in (None, "wrist")
+                    or bench.camera
                 ):
                     return False
                 await bench.ingest(reply.content, "wrist", captured=acquired)
