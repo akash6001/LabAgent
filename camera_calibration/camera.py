@@ -7,10 +7,23 @@ List the cameras on this computer:  python camera.py
 A background thread keeps only the newest frame, so callers never see stale,
 buffered frames (same idea as tag_test.Reader).
 """
+import sys
 import threading
 import time
 
 import cv2
+
+WINDOWS = sys.platform == "win32"
+
+
+def _capture(index):
+    """VideoCapture for an index; on Windows DirectShow first (MSMF, the default, can take many seconds to open)."""
+    if WINDOWS:
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            return cap
+        cap.release()
+    return cv2.VideoCapture(index)
 
 
 def parse_cam(spec):
@@ -21,14 +34,17 @@ def parse_cam(spec):
 
 def open_capture(index=0, width=None, height=None):
     index = parse_cam(index)
-    cap = cv2.VideoCapture(index)
+    cap = _capture(index) if isinstance(index, int) else cv2.VideoCapture(index)
     if not cap.isOpened():
         if isinstance(index, str):
             raise SystemExit(f"cannot open {index} (phone IP-camera app running? same Wi-Fi? URL from the app?)")
-        raise SystemExit(f"cannot open camera {index} (python camera.py lists the cameras; on macOS allow camera "
-                         f"access for the terminal in System Settings > Privacy & Security > Camera)")
+        raise SystemExit(f"cannot open camera {index} (python camera.py lists the cameras; allow camera access: "
+                         f"Windows Settings > Privacy & security > Camera > desktop apps; macOS System Settings > "
+                         f"Privacy & Security > Camera; close other apps using the camera, e.g. Teams/Zoom)")
     if isinstance(index, str):          # network stream: no size control, keep the stream's own
         return cap
+    if WINDOWS and width and width > 640:   # DirectShow: ask for MJPG, or HD falls back to a few fps
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     if width:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     if height:
@@ -90,8 +106,12 @@ class Reader(threading.Thread):
 def list_cameras(max_index=6):
     """[(index, width, height)] of the cameras OpenCV can open."""
     found = []
+    try:                                     # probing missing indexes makes OpenCV print errors
+        cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
+    except AttributeError:
+        pass
     for i in range(max_index):
-        cap = cv2.VideoCapture(i)
+        cap = _capture(i)
         if cap.isOpened():
             ok, f = cap.read()
             if ok:
@@ -105,5 +125,5 @@ if __name__ == "__main__":
     for i, w, h in cams:
         print(f"camera {i}: {w}x{h}")
     if not cams:
-        print("no cameras found (macOS: allow camera access for the terminal)")
+        print("no cameras found (allow camera access for desktop apps / the terminal in the OS privacy settings)")
     print("Phone: an IP-camera app gives a URL to pass as --cam, or use the web UI's /send page (rua_web/README.md).")

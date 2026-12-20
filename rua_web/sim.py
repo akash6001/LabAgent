@@ -6,6 +6,7 @@ sees it. Until the SDK is wired, the arm is drawn in its zero pose.
 If MuJoCo or OpenGL is missing, status says why and the UI shows a placeholder.
 Linux without a display: start with MUJOCO_GL=egl (NVIDIA/most GPUs) or MUJOCO_GL=osmesa.
 """
+import sys
 import threading
 import time
 from pathlib import Path
@@ -56,7 +57,9 @@ class Sim(threading.Thread):
             w, h = self.size
             r = mujoco.Renderer(m, h, w)           # GL context lives in this thread
         except Exception as e:                      # noqa: BLE001 - show any GL/model error in the UI
-            self.status, self.message = "error", f"MuJoCo could not start: {e}. On Linux try MUJOCO_GL=egl or osmesa."
+            hint = {"win32": "Update the graphics driver, or start with --no-sim.",
+                    "darwin": "Start with --no-sim to skip it."}.get(sys.platform, "Try MUJOCO_GL=egl or osmesa.")
+            self.status, self.message = "error", f"MuJoCo could not start: {e}. {hint}"
             return
         qadr = [m.jnt_qposadr[m.joint(n).id] for n in JOINTS]
         mocap = m.body("beaker").mocapid[0]

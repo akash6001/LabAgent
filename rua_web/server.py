@@ -274,14 +274,14 @@ class App:
         self.settings_path, self.session_path = DATA / "settings.json", DATA / "session.json"
         self.settings = dict(level=dict(lv.DEFAULTS), overlays=dict(tags=True, level=True, tilt=True))
         if self.settings_path.is_file():
-            saved = json.loads(self.settings_path.read_text())
+            saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
             self.settings["level"].update(saved.get("level", {}))
             self.settings["overlays"].update(saved.get("overlays", {}))
         self.meter = lv.LevelMeter(self.settings["level"])
         self.level = None
         self.session = dict(stage=1, trials={str(k): [] for k in STAGES}, measurements=[])
         if self.session_path.is_file():
-            self.session.update(json.loads(self.session_path.read_text()))
+            self.session.update(json.loads(self.session_path.read_text(encoding="utf-8")))
         self.agent = dict(running=False, log=[], connected=None)
         self.stop_msg = ""
         sdk_bridge.set_level_source(lambda: self.level)
@@ -307,8 +307,8 @@ class App:
         return self.pipes.get("level", self.pipes["main"])
 
     def save(self):
-        self.settings_path.write_text(json.dumps(self.settings, indent=1))
-        self.session_path.write_text(json.dumps(self.session, indent=1))
+        self.settings_path.write_text(json.dumps(self.settings, indent=1), encoding="utf-8")
+        self.session_path.write_text(json.dumps(self.session, indent=1), encoding="utf-8")
 
     def sim_beaker(self):
         """The sim beaker's fill follows the measured level (its position stays fixed)."""
@@ -393,7 +393,7 @@ class App:
         self.save()
         f = DATA / "measurements.csv"
         new = not f.is_file()
-        with f.open("a", newline="") as fh:
+        with f.open("a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=list(row))
             if new:
                 w.writeheader()
@@ -443,6 +443,8 @@ class App:
 # ---------------------------------------------------------------- HTTP
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows SO_REUSEADDR lets a second server silently share the port: keep it off there.
+    allow_reuse_address = sys.platform != "win32"
 
     def server_bind(self):
         # HTTPServer.server_bind calls socket.getfqdn(), a reverse-DNS lookup that can hang
@@ -650,17 +652,37 @@ def lan_ip():
 
 
 def self_signed_cert():
-    """data/cert.pem + data/key.pem, made once with the openssl command."""
+    """data/cert.pem + data/key.pem, made once: with the `cryptography` package (pip, works on Windows)
+    or else the openssl command (macOS/Linux)."""
     DATA.mkdir(exist_ok=True)
     cert, key = DATA / "cert.pem", DATA / "key.pem"
-    if not (cert.is_file() and key.is_file()):
-        try:
-            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
-                            "-out", str(cert), "-days", "60", "-subj", "/CN=rua-web"],
-                           check=True, capture_output=True)
-        except (OSError, subprocess.CalledProcessError) as e:
-            sys.exit(f"--https needs the openssl command to make a certificate ({e}). Install openssl, or use a "
-                     f"phone IP-camera app with --cam http://PHONE-IP:PORT/video instead.")
+    if cert.is_file() and key.is_file():
+        return str(cert), str(key)
+    try:
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+        k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "rua-web")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        c = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(k.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+             .not_valid_after(now + datetime.timedelta(days=60)).sign(k, hashes.SHA256()))
+        key.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                        serialization.NoEncryption()))
+        cert.write_bytes(c.public_bytes(serialization.Encoding.PEM))
+        return str(cert), str(key)
+    except ImportError:
+        pass
+    try:
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+                        "-out", str(cert), "-days", "60", "-subj", "/CN=rua-web"],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        sys.exit(f"--phone/--https needs a certificate: run  pip install cryptography  ({e}). Or use a phone "
+                 f"IP-camera app with --cam http://PHONE-IP:PORT/video instead.")
     return str(cert), str(key)
 
 
