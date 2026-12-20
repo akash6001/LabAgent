@@ -15,7 +15,7 @@ GPT-Live 1.2 handles two-way voice and camera video. For a physical task, LabAge
 
 ### Beaker level and tilt (phone camera)
 
-The **Beaker · phone camera** panel on the Bench reads the liquid level and tilt from the phone view. It only reads frames and never moves the arm or changes the motion interlocks.
+The **[05] Beaker level** panel under the Bench reads the liquid level and tilt from the phone view. It only reads frames and never moves the arm or changes the motion interlocks.
 
 1. Stand the phone so it sees the beaker from the side, level with the liquid. Optionally stick marker 5 on the beaker, clear of the gripper, so the box follows the beaker and tilt is measured.
 2. Select **Draw beaker box** and drag over the inside of the beaker on the phone view. Put the bottom edge on the inner bottom and the top edge on a known mark above the liquid. Under **Level settings**, enter the mL at both edges (default 0 and 100).

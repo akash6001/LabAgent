@@ -159,7 +159,10 @@ function setDrawing(on) {
   $("beakerBox").setAttribute("aria-pressed", String(on));
   paint();
 }
-$("beakerBox").onclick = () => setDrawing(!drawing);
+$("beakerBox").onclick = () => {
+  setDrawing(!drawing);
+  if (drawing) $("phoneFeed").scrollIntoView({block: "nearest"});
+};
 overlay.addEventListener("pointerdown", e => {
   if (!drawing) return;
   overlay.setPointerCapture(e.pointerId);
