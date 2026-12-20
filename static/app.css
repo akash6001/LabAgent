@@ -45,7 +45,7 @@ main {flex:1; display:grid; grid-template-columns:minmax(0,2fr) minmax(330px,1fr
 .below {display:flex; gap:16px; align-items:stretch; border-top:1px solid var(--line)}
 .readings {flex:1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr))}
 .mini {margin:10px 0 0; flex:0 0 180px; position:relative; border:1px solid var(--line); background:#0d0d0d}
-.mini canvas {display:block; width:180px; height:110px}
+.mini canvas {display:block; width:180px; height:110px; cursor:grab; touch-action:none}
 .mini figcaption {position:absolute; top:4px; left:6px; font:var(--label); text-transform:uppercase; color:var(--muted); font-size:10px}
 .target {display:flex; align-items:center; justify-content:space-between; gap:12px; font:var(--label); text-transform:uppercase; color:var(--muted)}
 .target .field {display:inline-flex; align-items:center; gap:6px; color:var(--ink)}

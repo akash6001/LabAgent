@@ -1,6 +1,7 @@
 """Calibration and preset runs on the simulated bench: real ArUco rendering and detection."""
 
 import asyncio
+import json
 import math
 
 import cv2
@@ -96,6 +97,14 @@ async def test_calibrate_then_pour_on_the_simulated_bench(tmp_path):
         assert abs(world.ml[19] - 20) < 2.5, world.ml
         assert abs(auto.poured["final_ml"] - 20) < 1.5, auto.poured
         assert any(t.startswith("Move gripper") for t in robot.sent)
+        # One run log per Start, with what's needed to troubleshoot the run.
+        logs = list((tmp_path / "runs").glob("*_pour_1_to_2.jsonl"))
+        assert len(logs) == 1
+        events = [json.loads(line) for line in logs[0].read_text().splitlines()]
+        kinds = {e["kind"] for e in events}
+        assert {"start", "step", "align", "rua", "level", "end"} <= kinds
+        assert events[0]["target_ml"] == 20 and events[0]["calibration"]["camera_to_arm"]
+        assert events[-1]["kind"] == "end" and events[-1]["outcome"] == "done"
         assert np.linalg.norm(world.cylinders[18] - home) < 0.006 and world.held is None
         assert world.roll == 0
     finally:
@@ -147,6 +156,8 @@ async def test_stop_halts_a_run_and_the_arm(tmp_path):
         count = len(robot.moves)
         await asyncio.sleep(0.5)
         assert auto.mode == "stopped" and robot.stopped and len(robot.moves) == count
+        log = next((tmp_path / "runs").glob("*.jsonl")).read_text().splitlines()
+        assert json.loads(log[-1])["outcome"] == "stopped"
     finally:
         task.cancel()
 
