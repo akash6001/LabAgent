@@ -72,10 +72,15 @@ export class LiveClient {
           paintViews(ctx);
         };
         draw();
-        const feed = view.captureStream(5);
+        // Leave bandwidth for RUA telemetry. Astra receives the original camera
+        // frames separately, independent of this conversational preview.
+        const feed = view.captureStream(3);
         this.video = feed.getVideoTracks()[0];
-        peer.addTransceiver(this.video, {direction:"sendonly", streams:[feed]});
-        this.paintTimer = setInterval(draw, 200);
+        peer.addTransceiver(this.video, {
+          direction:"sendonly", streams:[feed],
+          sendEncodings:[{maxBitrate:350000, maxFramerate:3}],
+        });
+        this.paintTimer = setInterval(draw, 333);
       }
       const channel = peer.createDataChannel("oai-events");
       channel.onclose = () => fail("Voice channel closed.");

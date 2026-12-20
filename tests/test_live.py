@@ -431,6 +431,8 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             (
                 "Move the arm upward.",
                 "Could you move it up a little?",
+                "Hello, can you lift it up? Lift the robot arm up",
+                "Hello, can you lift it up?",
                 "Lift the measuring cylinder up.",
                 "Move the arm up two centimetre",
                 "Lift 2 mm.",
@@ -483,6 +485,11 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 "Preview moving up",
                 "Record a note: Lift the measuring cylinder.",
                 "What would happen if you tilt it?",
+                "Hello, can you preview a lift? Preview the lift.",
+                "Hello, can you lift it up? Lift the arm up?",
+                "Hello, can you lift it up? Do not move.",
+                "Can you lift it up? Lift it up or not?",
+                "Can you lift it up? Lower it.",
                 "Inspect the camera",
                 "Do not pour the vinegar.",
             )

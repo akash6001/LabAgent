@@ -5,8 +5,7 @@ import math
 import time
 from contextlib import asynccontextmanager
 
-from .arm import ArmError, _clock_scope, _StaleFeedback, check_state, connection
-from .timebase import correction_ns
+from .arm import ArmError, _clock_offsets, _clock_scope, _StaleFeedback, check_state, connection
 
 STREAM_TIMEOUT = 4.0
 RETRY_SECONDS = (1, 2, 4, 8, 15)
@@ -37,9 +36,9 @@ class Telemetry:
         status, reason = self._status, self._reason
         state = self._state
         age = None
-        offset = self._clock.offset_ns if self._clock else 0
+        offset = 0
         try:
-            offset += correction_ns()
+            offset = sum(_clock_offsets(self._clock))
         except ArmError as exc:
             status, reason = "stale", str(exc)
         if self._sampled_ns is not None:

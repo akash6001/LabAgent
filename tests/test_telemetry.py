@@ -152,6 +152,19 @@ async def test_transient_feedback_loss_keeps_stream_and_recovers(listening):
     assert service.snapshot()["online"] and stream.connections == 1
 
 
+async def test_expired_monitor_read_uses_already_runnable_update(listening):
+    _, stream = listening
+    old = frame(age_ms=950)
+    await stream.publish(old)
+    arm = SimpleNamespace(state=AsyncMock(return_value=old))
+    with _clock_scope({"arm": "one", "robot": "assigned"}):
+        stream.sample = frame()
+        stream.changed.set()
+        assert await _feedback(arm, monitoring=True) is stream.sample
+        with pytest.raises(_StaleFeedback):
+            await _feedback(arm)
+
+
 async def test_silent_stream_ages_and_hides_coordinates(listening, monkeypatch):
     service, stream = listening
     now = time.time()
@@ -219,6 +232,18 @@ async def calibrate(stream, advance):
     for lead in (270, 275, 268, 281, 265):
         advance()
         await stream.publish(frame(age_ms=-lead))
+
+
+async def test_ntp_replaces_earlier_learned_offset(listening, advance, monkeypatch):
+    service, stream = listening
+    await calibrate(stream, advance)
+    monkeypatch.setenv("LABAGENT_WSL_CHRONY", "1")
+    monkeypatch.setattr("labagent.timebase.correction_ns", lambda: 610_000_000)
+    await stream.publish(frame(age_ms=140))
+    snap = service.snapshot()
+    assert snap["online"] and snap["age_ms"] == 750 and snap["clock_offset_ms"] == 610
+    advance(1)
+    assert service.snapshot()["status"] == "stale"
 
 
 async def test_clock_correction_is_shared_with_exact_assignment_only(listening, advance):

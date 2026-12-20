@@ -47,6 +47,15 @@ _MAX_LEAD = 400 * _MS
 _LEAD_SPREAD = 60 * _MS
 
 
+def _clock_offsets(clock):
+    """Select exactly one correction, even during an NTP source change."""
+    if os.getenv("LABAGENT_WSL_CHRONY") == "1":
+        from .timebase import correction_ns
+
+        return correction_ns(), 0
+    return 0, clock.offset_ns if clock else 0
+
+
 class _FeedbackClock:
     """Estimate only a server clock lead, from independent stationary observations."""
 
@@ -278,10 +287,8 @@ def check_state(state, *, clock=None):
         raise ArmError("Arm reports a fault. Inspect it in RUA.")
     stamp = state.sampled_unix_nano
     clock = clock or _current_clock.get()
-    offset = clock.offset_ns if clock else 0
-    from .timebase import correction_ns
-
-    lead = int(stamp.root) - (time.time_ns() + correction_ns()) if stamp else 0
+    ntp, offset = _clock_offsets(clock)
+    lead = int(stamp.root) - (time.time_ns() + ntp) if stamp else 0
     if not stamp:
         raise _StaleFeedback("Stale arm feedback. RUA supplied no sample timestamp.")
     # The absolute cap bounds the *learned offset*. Apply the same jitter
@@ -464,7 +471,18 @@ async def _feedback(arm, *, monitoring=False):
         # Only for an already submitted job. Never use this for admission, a
         # controller fault, a missing timestamp, or after a change of assignment.
         clock = _current_clock.get()
-        newer = clock.latest if monitoring and clock else None
+        if not monitoring or not clock:
+            raise
+        # Let an already runnable telemetry callback publish its sample.
+        # No timed wait, cached-age extension or second command submission.
+        if clock.latest is None:
+            await asyncio.sleep(0)
+        else:
+            try:
+                check_state(clock.latest)
+            except _ExpiredSample:
+                await asyncio.sleep(0)
+        newer = clock.latest
         if (
             newer is None
             or state.mode not in {"holding", "moving"}

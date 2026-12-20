@@ -277,6 +277,8 @@ async def test_lift_with_both_references(rig, monkeypatch):
     assert payload["cameras"] == [CAMERA]
     assert rig.current["request"]["attachmentFilenames"] == ["phone-reference.jpg", "arm-3d.jpg"]
     assert "Lift it up" in payload["task"] and "3D and top views" in payload["task"]
+    assert payload["settings"]["reasoningEffort"] == "medium"
+    assert "Batch candidate poses" in payload["task"]
 
 
 @pytest.mark.parametrize(
@@ -370,15 +372,21 @@ async def test_preflight_arm_fault_still_needs_inspection(rig):
     assert not any(r.method == "POST" for r in rig.http)
 
 
-async def test_loss_of_clock_after_admission_stops_run_and_never_reports_refusal(rig, monkeypatch):
-    monkeypatch.setattr(
-        viewer, "_feedback", AsyncMock(side_effect=[rig.state, viewer.ClockUnavailable("No clock")])
-    )
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        (viewer.ClockUnavailable("No clock"), "Clock synchronization lost"),
+        (viewer._StaleFeedback(KEY), "Arm feedback went stale"),
+    ],
+)
+async def test_monitor_failure_stops_once_and_reports_cause(rig, monkeypatch, fault, reason):
+    monkeypatch.setattr(viewer, "_feedback", AsyncMock(side_effect=[rig.state, fault]))
     rig.state.sampled_unix_nano = NS(root=time.time_ns())
     monkeypatch.setattr(viewer, "_stationary", AsyncMock(return_value=rig.state))
     with pytest.raises(ArmError, match="outcome unknown") as exc:
         await rig.client.task(IDENTITY, lambda: None, instruction="Observe.")
     assert not isinstance(exc.value, viewer.ViewerRefused)
+    assert reason in str(exc.value) and KEY not in str(exc.value)
     assert rig.stops == 1
 
 

@@ -75,7 +75,10 @@ _PHONE_CONTEXT = (
 )
 _ORDINARY = (
     "Perform only the operator's requested task under supervision. Use the live wrist camera "
-    "and current arm feedback. Plan the entire requested sequence in this run. Choose the "
+    "and current arm feedback. For one simple move, skip narration and progress updates. "
+    "Batch candidate poses in one preview_pose call, then execute the reachable, clear choice "
+    "promptly and verify it. An empty gripper lift needs no cylinder or receiver. "
+    "Plan the entire requested sequence in this run. Choose the "
     "distance, route and angle from current evidence when unspecified. Preview moves with "
     "preview_pose and recheck clearance, both fingers and measurements after each step. "
     "Never release a held object, regrasp, handle real liquids, rehome or change motor power. "
@@ -476,8 +479,7 @@ class _ViewerRun:
                 if isinstance(exc.__cause__, TimeoutError):
                     raise ViewerRefused("Could not obtain fresh stationary feedback.") from None
                 raise
-            camera = await _camera(client, identity)
-            session = await client.get_session()
+            camera, session = await asyncio.gather(_camera(client, identity), client.get_session())
             await _check_session(self.http, session, identity, camera)
             current = await _viewer_info(self.http, "/api/runs/current")
             if current is not None and current["phase"]["state"] != "ended":
@@ -517,7 +519,7 @@ class _ViewerRun:
                 "settings": {
                     "provider": "openai",
                     "model": "gpt-6.3-astra",
-                    "reasoningEffort": "high",
+                    "reasoningEffort": "medium" if self.kind == "task" else "high",
                     "inferenceMode": "fast",
                 },
             }
@@ -617,8 +619,22 @@ class ViewerClient:
                 if attempt.admission is not None and not attempt.ended:
                     await attempt.stop()
                     reference = f" {attempt.run_id}" if attempt.run_id else ""
+                    # Keep the failing subsystem visible without logging provider
+                    # responses, bearer tokens or arbitrary exception text.
+                    if isinstance(exc, ClockUnavailable):
+                        reason = "Clock synchronization lost."
+                    elif isinstance(exc, _StaleFeedback):
+                        reason = "Arm feedback went stale."
+                    elif isinstance(exc, ViewerRefused):
+                        reason = "Viewer camera or session unavailable."
+                    elif isinstance(exc, httpx.HTTPError):
+                        reason = "Viewer communication failed."
+                    elif isinstance(exc, TimeoutError):
+                        reason = "Viewer request timed out."
+                    else:
+                        reason = "Arm or viewer supervision interrupted."
                     raise ArmError(
-                        f"Viewer {kind.replace('_', ' ')}{reference} outcome unknown. Stop requested. "
+                        f"{reason} Viewer {kind.replace('_', ' ')}{reference} outcome unknown. Stop requested. "
                         "Inspect the arm and grasp before any further motion."
                     ) from None
                 if (
