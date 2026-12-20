@@ -1,63 +1,71 @@
 # LabAgent
 
-Direct a physical SO-101 by voice or text, watch measured arm feedback and keep a local lab notebook. LabAgent explores remote handling with empty vessels and a separately taught household vinegar and baking soda demonstration. Suitability for hazardous materials has not been established.
+Pick a mode, set the target volume, press **Start**, and the SO-101 pours from one measuring cylinder into another until the phone reads the target level in the receiving cylinder. A phone beside the bench watches ArUco tags on the gripper and on each cylinder. LabAgent turns what the phone sees into small, simple instructions ("Move gripper 12 mm forward, 3 mm left", "Tilt gripper 70° right", "Set gripper opening 0.80") and sends each one through **Hebbian RUA's agent tools**: the same `run_job` tool RUA's own agent calls, inside a recorded RUA agent task, so RUA history shows every instruction. The page lists the latest ones under *Sent to RUA*.
 
-GPT-Live 1.2 handles two-way voice and camera video. For a physical task, LabAgent passes the operator’s instruction to GPT-6.3 Astra in the Hebbian RUA viewer. Astra can use wrist observations, arm feedback, pose previews and multiple RUA jobs to work through one request. **Sending a command or speaking a motion request can move the arm without a second confirmation.**
+**Stop** (top right) or **Esc** halts the arm where it is. Keep the physical cutoff within reach: a software stop can hold a tilted cylinder while liquid keeps flowing.
 
-## Try it at the bench
+## How it works
 
-1. Start the [WSL services](#set-up-in-wsl2). Open [Bench](http://127.0.0.1:8810/?camera=wrist) and the [RUA viewer](http://127.0.0.1:8793/viewer/). Verify the assigned SO-101, its calibration, clear workspace and independent physical cutoff. Keep one operator in control. Enable the arm only after the physical checks. Viewer tasks require a matching active recorded session, current wrist video and a stationary, enabled arm.
-2. Check **Live feed** and **Arm feedback**. The 3D arm on Bench follows measured joints. Drag to orbit or use **Reset view** to reset the viewpoint. The pose disappears when its measurements expire. Check the actual workspace for clearance.
-3. With the [optional phone camera](#optional-phone-camera-from-windows), **Compare views** sends fresh wrist and phone images to Astra and records the comparison in the notebook without requesting motion. During a viewer task, Astra gets current wrist observations and the latest available phone still, labeled with its age since receipt. Bench retains the last image during network interruptions. Neither view is calibrated for distance or volume.
-4. Select **Start voice control** and ask “What is the arm status?” GPT-Live gives a brief spoken reply. Or use the **Command terminal** and press Enter or the arrow to send one instruction directly to the viewer without a microphone. See [voice and typed commands](docs/live.md).
-5. For a supervised dry rehearsal, describe the intended result, such as “Pick up the empty source cylinder, lift it slightly and hold it upright.” Include any required limits. Astra can choose unspecified distances and angles. No list of individual joint movements is required.
-6. Watch **Procedure** for the current or most recent viewer task and tool results. Inspect the physical arm and vessel before proceeding. A completed viewer task alone cannot confirm a secure grip, a lift or a pour. Select **End voice control** when finished.
+1. **Calibrate** (once, and again if the phone moves). LabAgent walks you through it and only asks you to do something when a physical step is needed:
+   1. Phone camera streaming.
+   2. Arm enabled and holding. Enable it in the RUA viewer.
+   3. Gripper tag 16 and cylinder tags 18 and 19 in view. The cylinders' upright angles are recorded.
+   4. You confirm the space around the gripper is clear.
+   5. The arm makes 8 small moves (±25 mm). From where tag 16 appears in each, LabAgent fits the camera-to-arm rotation and scale. It refuses a fit worse than 4 mm.
+   6. You hold cylinder 1 upright between the open jaws, where they should close, and press Continue. This teaches the grasp offset.
+2. **Run** a mode, for example *Pour cylinder 1 into cylinder 2*:
+   1. Check that both cylinders are upright.
+   2. Rise clear, move above the source, lower, and move in to grasp.
+   3. Close, then make a 10 mm test lift. LabAgent stops if the cylinder doesn't rise with the jaws.
+   4. Lift to carry height and move over the target, with the side offset set for the pour.
+   5. Lower until the source's base is just above the target's rim.
+   6. Pour in bursts: tilt, hold briefly, tilt back so the flow stops, let the surface settle for about 1 s, then read the target's level. Bursts get shorter as the level nears the target, and the tilt increases as the source empties. It stops within about 1 mL. The overshoot is saved (`.labagent/pour_memory.json`), so the next run stops slightly earlier.
+   7. Return upright, carry the source back, lower it gently onto the bench, and only then open the gripper. It never just lets go.
 
-### Lab notebook and graph
+   Each stage repeats *observe → compute the gap in the arm frame → one move* until the gap is under 4–5 mm.
 
-Open the [notebook](http://127.0.0.1:8810/#notebook) to create or edit a trial. Record the volume of vinegar actually delivered in mL and the number of visible bubbles counted during the first 10 seconds after contact. Use the same counting method and camera view for each comparison. If foam hides the bubbles, leave the count blank. A measured zero is valid. LabAgent does not turn pixel changes into bubble counts.
+**Safety limits**
+- Every move is at most 25 mm.
+- RUA previews every move first. Only RUA's verified joint solution is sent, so RUA's reach and joint limits always apply.
+- A move that turns the joints too far, or would end more than 40 cm from the start, is refused.
+- The run stops and the arm holds if:
+  - a tag is lost or its readings jump;
+  - the arm stops getting closer;
+  - the grip or the test lift fails;
+  - the source isn't upright after pouring;
+  - you press Stop.
 
-With voice connected, you can also dictate a pair of observed measurements, for example “Record 20 mL of vinegar and 15 bubbles in ten seconds.” The scatter plot at the end of the notebook updates as you edit. Each point selects its trial. Only active trials with both measurements appear. You can archive or restore trials and add, edit or delete observations. Original controller events and saved reports stay intact. Each new report includes the comparison table and a snapshot of the graph.
+## Bench setup
 
-### Household demonstration
+- Tags are **20 mm**: tag 16 on the gripper, 18 on cylinder 1 and 19 on cylinder 2 (DICT_4X4_50). [tags.svg](http://127.0.0.1:8810/tags.svg) prints them at that size. If yours measure differently, set `tag_size_mm` in presets.json, since every depth reading depends on it.
+- **Tag 16 goes high on the gripper body**, facing the phone. It must not cover a cylinder tag when the jaws close.
+- **Tags 18 and 19 go near the top of the cylinders**, just under the rim and above where the jaws close, facing the phone. Keep tags flat on a stiff tab. The grasp point is taught during calibration, so it works wherever the tags sit, as long as both cylinders carry them at the same height.
+- **Heights** (`bench` in presets.json, both measured from the tag centre): `tag_to_rim_mm` (up to the rim) and `tag_to_base_mm` (down to the cylinder's foot, which sits below the 0 mL line). Pouring holds the source's tag `tag_to_base_mm + tag_to_rim_mm + rim_clearance_mm` above the target's tag, so its base clears the rim.
+- **Level box** (`bench.level` in presets.json, per cylinder, in mm on the cylinder, measured upward from the tag centre, so negative means below it): `zero_mm` is the height of the 0 mL line, `top_mm` is the top of the box (keep it above the highest level you'll pour to, because the top rows are the air reference), `half_width_mm` is half the box width (inside the glass), and `ml_per_mm` is the scale (for example 100 mL over 180 mm = 0.56). The box and the reading are drawn on the camera view; check them with water before a run. For clear water, set `"mode": "stripes"` and put a vertically striped card behind the cylinder.
+- Stand the phone sideways to the bench at about cylinder height. It must see the gripper and both cylinders. Then don't move it: recalibrate if it moves.
 
-Keep free-form viewer tasks dry. For actual vinegar use the separate [taught path](docs/arm.md). Capture poses under **Setup** and validate the whole path with empty labware, then water over a spill tray. Start with empty jaws. Use a tested quantity of vinegar and a premeasured portion of baking soda in an open cup.
+## Run it
 
-Select **New trial** and enter the baking soda mass if known. When the bench is ready, the voice command “Pour the vinegar” requests the taught operation. The **Manual pour** control also uses the taught path. Select **Save observation** to capture the primary view. Record measurements in **Notebook**, then choose **Generate report** to save a report and download its evidence ZIP. Bubbling alone cannot establish final pH.
+Use the same arm setup you already run: the teammate's `scripts/viewer.sh` and `scripts/console.sh`, which serve this page. RUA's Python SDK ships only for Linux and macOS, and its docs say Windows uses WSL2. If that setup already works on your PC, nothing new is needed.
 
-**The red Stop button, Escape key and spoken stop apply to LabAgent.** They cannot guarantee a physical stop. The arm can hold a tilted vessel while liquid continues flowing. Keep an independent cutoff accessible. Never rely on the wrist camera to see the entire workspace. Do not run a second agent or manual motion in the viewer at the same time.
-
-## Set up in WSL2
-
-Use Ubuntu with Git, [uv](https://docs.astral.sh/uv/), Node 24 and pnpm 12.16.1. Use the [official RUA Cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md) for your organizer's assignment. The Python release used here needs Python 3.14. Run from the repository root.
+**1. WSL (Ubuntu)**, first time. Use Git, [uv](https://docs.astral.sh/uv/), Node 24 and pnpm 12.16.1, and follow the [RUA Cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md) for your assignment:
 
 ```bash
 export UV_PROJECT_ENVIRONMENT=.venv314
 uv sync --locked
 export PATH="$PWD/.tools/bin:$PWD/.venv314/bin:$PATH"
 rua auth login
-rua arms robots
 python3 scripts/select_robot.py
-bash scripts/viewer.sh
+bash scripts/viewer.sh          # RUA viewer: use it to Connect & Enable the motors
 ```
 
-The helper requires a unique robot or an explicit `--robot ID`. The viewer script supplies the pinned LiveKit browser library and builds the shared RUA scene with `scripts/build-scene.sh`. Keep the viewer terminal running. On this event workstation the helper also finds the project-local tools in `.tools`.
-
-In a second terminal, put `OPENAI_API_KEY` in a private `.env` in the project root. Use [.env.example](.env.example) for names. Omit empty RUA settings when using `.labagent/robot.env`. Never put a token in the browser. Start one console process.
+In a second WSL terminal:
 
 ```bash
-bash scripts/console.sh
+bash scripts/console.sh         # LabAgent on http://127.0.0.1:8810
 ```
 
-### Optional WSL background service
-
-With systemd running in WSL, use `bash scripts/keep-connected.sh` for the current session in place of the foreground command. To start the bench whenever your WSL user service manager starts, run `bash scripts/keep-connected.sh --install` from the checkout. An existing background run stays uninterrupted. The console restarts on failure and reconnects to read-only feedback. It never enables the arm or replays motion. Windows must still start WSL.
-
-Check with `systemctl --user status labagent-bench`. Run `bash scripts/keep-connected.sh --disable` to turn off future startup. To stop the current service too, wait until the arm is idle and run `systemctl --user stop labagent-bench`.
-
-### Optional phone camera from Windows
-
-Keep both WSL services running. From Windows PowerShell on this workstation, use the same checkout. Install the Python dependencies once and ensure `openssl` is on PATH for the HTTPS certificate.
+**2. Windows PowerShell**, the phone bridge. Install once, and make sure `openssl` is on PATH:
 
 ```powershell
 Set-Location '\\wsl.localhost\Ubuntu\home\projects\LabAgent'
@@ -65,51 +73,44 @@ py -m pip install -r .\rua_web\requirements.txt
 py .\rua_web\server.py --phone
 ```
 
-On the same trusted Wi-Fi, open the printed private **PHONE CAMERA** link on the phone and press **Start**. The server automatically forwards camera frames to LabAgent on loopback port 8810. Check both views before starting voice control. See the [camera guide](rua_web/README.md).
+Open the printed **PHONE CAMERA** link on the phone (same trusted Wi-Fi) and press Start. Frames are forwarded to LabAgent on port 8810. See [rua_web/README.md](rua_web/README.md).
 
-### Supervised dry trials in WSL
+**3. Browser (Windows):** open http://127.0.0.1:8810. Press **Start calibration** and follow the prompts. Then pick a mode and press **Start**.
 
-Keep the viewer, console and phone feed running. Use two empty graduated cylinders and an active recorded RUA session. From the repository root, run `.venv314/bin/python -m labagent.trial_cli status`. Replace `status` with one command at a time.
-
-| Command | Effect |
-| --- | --- |
-| `watch` | Send two full images to Astra after the wrist and phone views settle, then again when the scene changes and settles. Automatic checks are at least 15 seconds apart. |
-| `status` | Read the latest observation and separate counts for checks and physical attempts. |
-| `check` | Request one fresh two-camera inspection and save it in the notebook. |
-| `pause` | Pause automatic visual checks. Use `stop` for motion. |
-| `pick` | Explicitly request one physical pickup, a 10 mm test lift and a hold. Keep the terminal connected and supervise the arm. |
-| `stop` | Request a software stop from a second terminal. Keep the independent cutoff accessible. |
-
-**Only `pick` requests a pickup in this CLI.** First select **End voice control**, give the trial exclusive wrist control and check that the stationary jaws are empty and fully open. Clear the entire path. The watcher never initiates or replays motion. Inspect the arm after any interruption or uncertain result. The CLI ends the pickup request at the test lift and hold. It does not request a transfer.
-
-While `watch` is active, the trial log also checks for new viewer tasks with recorded motion on the assigned arm. It groups multiple jobs under one attempt. A finished job alone leaves the physical result unverified. The watcher polls the latest run once per second and can miss a task replaced before its final status appears. Check RUA history to reconcile closely spaced runs.
-
-### If feedback drops
-
-- The local service keeps a read-only arm subscription without a browser. It renews the SDK connection on failure with delays of 1, 2, 4, 8 and then 15 seconds. This does not enable motors or take control. A supervisor must address hardware or cloud outages.
-- The browser retries a previously active wrist feed with fresh media grants. Voice can reconnect while the microphone is active. Select **End voice control** to release it. A login revocation requires a new `rua auth login`.
-- A stale or uncertain result blocks motion. Never assume a missing reply means nothing moved. Review the actual gripper, vessel and position before deciding on any new instruction. Reconnection never replays a job.
-- If a job reports a limited pose, check measured coordinates as well as the solver's preview. A completed motor command can still miss its target.
-
-### Camera and measurement limits
-
-The wrist view is the default. A fixed USB camera can be selected instead in **Setup**. Only that stationary view can use the [ArUco reference, cylinder reading and reaction change metrics](docs/vision.md). The optional image analysis needs calibration and repeated physical validation. Pixel change cannot identify a chemical or measure gas production. The vinegar protocol follows a taught path with an operator-prepared quantity. There is no automatic volume top-up.
-
-### Privacy and scope
-
-LabAgent serves loopback only. The optional phone server listens on the LAN. Keep it on a trusted network, use one console tab and keep the bench in direct sight. The local notebook stores transcripts, typed instructions, event details, evidence images and reports under the ignored `.labagent` folder. The browser receives a LiveKit media grant. Viewer tasks use an active [recorded RUA session](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md#record-the-session), with session recordings separate from the notebook.
-
-Starting voice control shares microphone audio and available camera video with GPT-Live 1.2. The browser combines the wrist and phone views when both are available. Viewer tasks send the instruction and imagery to Astra even when you use the terminal without voice. Visual checks also send images to Astra. Usage charges may apply. See [voice and typed commands](docs/live.md).
-
-### Verification
+**Try it without hardware:**
 
 ```bash
-export UV_PROJECT_ENVIRONMENT=.venv314
-uv run --locked python -m pytest -q
-uv run --locked ruff check labagent tests scripts
-for file in static/*.js; do node --check "$file"; done
+LABAGENT_SIM=1 uv run python -m uvicorn labagent.app:app --port 8810
 ```
 
-Automated checks use isolated fixtures. They do not drive a live robot. Physical operation requires a calibrated arm, supervision and a clear bench. Teach and test the fixed path separately before handling liquids.
+This runs a simulated arm and a virtual side-view phone with real rendered tags.
 
-[Event checklist, demo shot list and post drafts](docs/submission.md)
+## Modes and settings
+
+Modes live in [labagent/presets.json](labagent/presets.json). To add one, copy an entry and change:
+- `source` and `target` (tag IDs; the target needs a `bench.level` box);
+- `target_ml` (the default target level, editable on the page before Start);
+- `side_offset_mm` (how far to the side of the target the source starts, so the lip ends over it);
+- `tilt_direction` (-1 tilts right).
+
+The `pour` section holds the burst loop settings: start and maximum tilt, tilt step, burst lengths, settle time, the 1 mL tolerance and the burst limit.
+
+The `bench` section holds the shared limits:
+- tag IDs and sizes;
+- step cap, alignment tolerance and speed;
+- calibration move size;
+- tag-to-rim and tag-to-base heights and rim clearance (they set the pour and carry heights);
+- gripper open/close values and the held range;
+- the camera delay used to skip frames taken mid-move.
+
+Start with water over a tray and tune `side_offset_mm`, `tag_to_base_mm` and the `pour` tilts there.
+
+Current values for the 50 mL cylinders: the 0 mL line is 147 mm below the tag centre and the 50 mL line is 35 mm below it, so `zero_mm` is -147, `ml_per_mm` is 50/112 = 0.446 and `top_mm` is -22 (above the 50 mL line, under the tag). `tag_to_rim_mm` 10 and `tag_to_base_mm` 165 are estimates: measure them.
+
+## Tests
+
+```bash
+uv run --locked python -m pytest -q
+```
+
+`tests/test_auto.py` runs calibration and a full pour to a target volume on the simulated bench, with real ArUco rendering, detection and level reading. It also covers tag loss, jumping readings, Stop and the API.

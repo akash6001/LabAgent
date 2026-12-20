@@ -1,0 +1,61 @@
+{
+  "bench": {
+    "gripper_tag": 16,
+    "tag_size_mm": {"16": 20, "18": 20, "19": 20},
+    "phone_hfov_deg": 66,
+    "max_step_mm": 25,
+    "align_tolerance_mm": 4,
+    "speed_rad_s": 0.15,
+    "slow_speed_rad_s": 0.08,
+    "calibration_move_mm": 25,
+    "approach_back_mm": 60,
+    "carry_clearance_mm": 20,
+    "tag_to_base_mm": 165,
+    "tag_to_rim_mm": 10,
+    "rim_clearance_mm": 15,
+    "gripper_open": 0.8,
+    "gripper_close": 0.0,
+    "held_min": 0.05,
+    "held_max": 0.6,
+    "test_lift_mm": 10,
+    "max_spread_mm": 6,
+    "camera_delay_s": 0.6,
+    "upright_tolerance_deg": 6,
+    "level": {
+      "18": {"zero_mm": -147, "top_mm": -22, "half_width_mm": 6, "ml_per_mm": 0.4464, "mode": "plain"},
+      "19": {"zero_mm": -147, "top_mm": -22, "half_width_mm": 6, "ml_per_mm": 0.4464, "mode": "plain"}
+    }
+  },
+  "pour": {
+    "tilt_start_deg": -70,
+    "tilt_max_deg": -125,
+    "tilt_step_deg": 8,
+    "hold_fraction": 0.4,
+    "burst_min_s": 0.3,
+    "burst_max_s": 2.0,
+    "seconds_per_ml": 0.1,
+    "settle_s": 1.0,
+    "tolerance_ml": 1.0,
+    "max_bursts": 30
+  },
+  "presets": [
+    {
+      "id": "pour_1_to_2",
+      "name": "Pour cylinder 1 into cylinder 2",
+      "source": 18,
+      "target": 19,
+      "target_ml": 20,
+      "side_offset_mm": 35,
+      "tilt_direction": -1
+    },
+    {
+      "id": "pour_2_to_1",
+      "name": "Pour cylinder 2 into cylinder 1",
+      "source": 19,
+      "target": 18,
+      "target_ml": 20,
+      "side_offset_mm": 35,
+      "tilt_direction": -1
+    }
+  ]
+}
