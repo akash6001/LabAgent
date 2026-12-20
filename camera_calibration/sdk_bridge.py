@@ -22,9 +22,11 @@ The web UI (rua_web/) calls 3 and 4 and works without them (placeholders).
 """
 import vision
 
-# Set to True once get_sdk_frame() returns real frames, so Vision reads the
-# camera through the SDK instead of opening it with OpenCV (only one program
-# can hold a USB camera at a time).
+# The scene camera is a laptop/phone camera on a stand (OpenCV index or IP-camera URL), NOT the
+# arm's own camera: that one is mounted on the arm and can't see the beaker once it is grabbed.
+# Set to True only if the SDK has to own the scene camera, so Vision reads frames through
+# get_sdk_frame() instead of opening it with OpenCV (only one program can hold a camera).
+# Inside the web UI the agent tools share the UI's camera automatically (set_vision).
 USE_SDK_CAMERA = False
 
 
@@ -32,7 +34,8 @@ USE_SDK_CAMERA = False
 # TODO(SDK) 1: camera frames
 # ---------------------------------------------------------------------------
 def get_sdk_frame():
-    """Return the newest camera frame as a numpy image (H x W x 3 BGR uint8, or H x W gray).
+    """Return the newest frame of the camera the SDK owns, as a numpy image (H x W x 3 BGR uint8, or H x W gray).
+    Only needed with USE_SDK_CAMERA / the web UI's --cam sdk; the scene normally comes from a laptop/phone camera.
 
     Must be the SAME camera, at the SAME resolution (or the same aspect ratio), as the one
     calibrated with cam_calib.py. If the SDK gives RGB, convert: frame[:, :, ::-1].

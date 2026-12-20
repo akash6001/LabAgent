@@ -279,7 +279,7 @@ def cmd_check(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["markers", "record", "fit", "check"])
-    ap.add_argument("--cam", type=int, default=0, help="OpenCV camera index")
+    ap.add_argument("--cam", default="0", help="camera index (python camera.py lists them) or a phone IP-camera URL")
     ap.add_argument("--image", type=Path, default=None, help="use a saved picture instead of the camera")
     ap.add_argument("--calib", type=Path, default=vz.CALIB)
     ap.add_argument("--points", type=Path, default=POINTS)

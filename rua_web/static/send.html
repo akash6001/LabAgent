@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RUA · camera</title>
+<style>
+  :root { font-family: system-ui, -apple-system, sans-serif; color: #e6e9ee; background: #0f1216; }
+  body { margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 100vh; box-sizing: border-box; }
+  h1 { font-size: 17px; margin: 0; } p { margin: 0; color: #8b95a3; font-size: 14px; }
+  video { width: 100%; max-height: 60vh; background: #000; border-radius: 10px; object-fit: contain; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  select, button { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 8px; border: 1px solid #33404f; background: #232a33; color: inherit; }
+  button.go { background: #2fbf71; border-color: #2fbf71; color: #fff; font-weight: 600; flex: 1; }
+  button.stop { background: #e5484d; border-color: #e5484d; }
+  #status { font-size: 15px; } .err { color: #ff8a8d; } .ok { color: #5fe0a0; }
+</style>
+</head>
+<body>
+  <h1>RUA scene camera</h1>
+  <p>Point this phone or laptop at the arm and the beaker, on a stand or held still. The web UI shows this camera with its overlays.
+     Keep this page open and the screen on.</p>
+  <video id="v" playsinline muted autoplay></video>
+  <div class="row">
+    <select id="dev"><option value="">back camera</option></select>
+    <select id="res">
+      <option value="1280x720" selected>1280×720</option>
+      <option value="1920x1080">1920×1080</option>
+      <option value="640x480">640×480</option>
+    </select>
+    <select id="fps"><option>5</option><option selected>10</option><option>15</option></select>
+  </div>
+  <div class="row">
+    <button id="start" class="go">Start</button>
+  </div>
+  <div id="status">stopped</div>
+  <script src="/send.js"></script>
+</body>
+</html>

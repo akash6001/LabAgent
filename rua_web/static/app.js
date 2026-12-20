@@ -33,11 +33,17 @@ function render(s) {
   const cams = Object.keys(s.cams);
   if (!camName) setCam(s.level_cam);
   $("camTabs").innerHTML = cams.length > 1
-    ? cams.map((c) => `<button class="${c === camName ? "active" : ""}" data-cam="${c}">${c === "main" ? "overhead" : "beaker side"}</button>`).join("")
+    ? cams.map((c) => `<button class="${c === camName ? "active" : ""}" data-cam="${c}">${c === "main" ? "scene" : "beaker"}</button>`).join("")
     : "";
   const cam = s.cams[camName] || s.cams.main;
-  showPh("camPh", cam.status !== "ok", cam.status === "starting" ? "Starting camera…" : "No camera",
-    cam.message + " · retrying every few seconds. Start with --cam N for another camera.");
+  if (cam.browser && cam.status !== "ok") {
+    showPh("camPh", true, "Waiting for the phone camera",
+      `On the phone (same Wi-Fi) open ${s.send_url} , accept the certificate warning and press Start.`);
+  } else {
+    showPh("camPh", cam.status !== "ok", cam.status === "starting" ? "Starting camera…" : "No camera",
+      cam.message + " · retrying every few seconds. Other camera: --cam N (python3 rua_web/server.py --list-cams), phone: --phone.");
+  }
+  $("camLabel").textContent = cam.label + (cam.size ? ` · ${cam.size.join("×")}` : "");
   showPh("simPh", s.sim.status !== "ok", s.sim.status === "starting" ? "Starting MuJoCo…" : "Simulation not running", s.sim.message);
   $("simInfo").textContent = s.sim.status === "ok"
     ? (s.sim.mirroring ? "mirroring the real arm" : "not mirroring the arm yet: TODO(SDK) get_joint_positions") : "";
@@ -45,7 +51,8 @@ function render(s) {
   // chips
   const sdkOk = s.sim.mirroring || s.agent.connected === true;
   $("chips").innerHTML = [
-    chip(`camera ${cam.status === "ok" ? cam.fps + " fps" : "off"}`, cam.status === "ok" ? "ok" : "err"),
+    chip(`${cam.label} ${cam.status === "ok" ? cam.fps + " fps" : cam.status === "waiting" ? "waiting" : "off"}`,
+      cam.status === "ok" ? "ok" : cam.status === "waiting" ? "warn" : "err"),
     chip(`sim ${s.sim.status}`, s.sim.status === "ok" ? "ok" : "warn"),
     chip(s.calib.mapped ? "table map ✓" : s.calib.loaded ? "calibrated, no table map" : "no calibration", s.calib.mapped ? "ok" : "warn"),
     chip(sdkOk ? "SDK connected" : "SDK: stubs (TODO)", sdkOk ? "ok" : "warn"),

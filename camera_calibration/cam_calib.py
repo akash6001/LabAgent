@@ -152,7 +152,7 @@ def main():
     ap.add_argument("--rows", type=int, default=6, help="inner corners down")
     ap.add_argument("--square", type=float, default=None, help="measured square size in METRES (e.g. 0.025)")
     ap.add_argument("--square-mm", type=float, default=25.0, help="square size for --make-board")
-    ap.add_argument("--cam", type=int, default=0, help="OpenCV camera index")
+    ap.add_argument("--cam", default="0", help="camera index (python camera.py lists them) or a phone IP-camera URL")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--shots", type=int, default=20, help="calibrate automatically after this many pictures")

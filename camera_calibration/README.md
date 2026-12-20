@@ -3,6 +3,9 @@
 USB camera -> lens calibration -> ArUco tags on the table -> pixel to arm base-frame x, y.
 Logic ported from `CDE1302_UAV_Group_3/tools/camera_calibration` (serial XIAO reader replaced by OpenCV `VideoCapture`).
 
+Camera: a laptop/USB camera (`--cam N`; `python camera.py` lists them) or a phone IP-camera app
+(`--cam http://PHONE-IP:8080/video`), fixed on a stand. Not the arm's own camera: it moves with the arm.
+
 Needs: `pip install opencv-python numpy pyyaml` (OpenCV 4.7+ for the `ArucoDetector` API).
 On macOS, allow camera access for your terminal (System Settings > Privacy & Security > Camera).
 
@@ -15,7 +18,7 @@ python cam_calib.py --make-board         # 1. checkerboard_9x6_25mm.png  -> prin
 python table_map.py markers              #    markers_4x4_50.png (ids 0-7, 40 mm) -> print at 100 %
                                          #    MEASURE a printed square with a ruler
 
-python cam_calib.py --square 0.025       # 2. lens calibration (square in METRES; --cam 1 if wrong camera)
+python cam_calib.py --square 0.025       # 2. lens calibration (square in METRES; --cam 1 / --cam http://... for another camera)
                                          #    -> calib_cam.yaml
 ```
 Step 2: move the board, HOLD IT STILL until the picture flashes. Cover near/far, all corners,

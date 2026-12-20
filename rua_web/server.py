@@ -1,8 +1,13 @@
 """RUA web interface: MuJoCo view, live camera with CV overlays, beaker measurements, agent prompt.
 
-    python rua_web/server.py                 # camera 0, http://localhost:8000
-    python rua_web/server.py --cam 1 --level-cam 2      # overhead camera + separate side camera for the beaker
-    python rua_web/server.py --cam demo.mp4             # a video/image file instead of a camera
+The camera stream is a LAPTOP or PHONE camera watching the scene (not the arm's wrist camera,
+which can't see the beaker once it is grabbed).
+
+    python rua_web/server.py                     # laptop camera 0, http://localhost:8000
+    python rua_web/server.py --list-cams         # which camera index is which
+    python rua_web/server.py --phone             # phone browser camera: open the printed https://.../send on the phone
+    python rua_web/server.py --cam http://PHONE-IP:8080/video     # phone IP-camera app
+    python rua_web/server.py --cam demo.mp4      # a video/image file instead of a camera
 
 Standard library HTTP server + OpenCV + numpy + PyYAML. MuJoCo optional. Every part that is
 missing (camera, MuJoCo, calibration, SDK) shows a placeholder instead of stopping the server.
@@ -11,13 +16,19 @@ import argparse
 import csv
 import json
 import os
+import secrets
+import socket
 import socketserver
+import ssl
+import subprocess
 import sys
 import threading
 import time
 import traceback
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
@@ -77,10 +88,12 @@ class FileSource:
 
 
 class CamSource:
+    """Camera index (laptop / USB / Continuity Camera) or stream URL (phone IP-camera app)."""
+
     def __init__(self, index, width, height):
-        from camera import Reader
+        from camera import Reader, parse_cam
         try:
-            self.r = Reader(index, width, height)
+            self.r = Reader(parse_cam(index), width, height)
         except SystemExit as e:            # camera.open_capture exits with a message
             raise RuntimeError(str(e)) from None
         self.r.start()
@@ -94,7 +107,43 @@ class CamSource:
         self.r.close()
 
 
+class BrowserFeed:
+    """Frames POSTed by the /send page (a phone's or laptop's browser camera)."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.frame, self.seq, self.t_last, self.agent = None, 0, 0.0, ""
+
+    def post(self, jpeg, agent=""):
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError("not a JPEG")
+        with self.cond:
+            self.frame, self.seq, self.t_last, self.agent = img, self.seq + 1, time.time(), agent
+            self.cond.notify_all()
+
+    def connected(self):
+        return time.time() - self.t_last < 3
+
+
+class BrowserSource:
+    def __init__(self, feed, hint):
+        self.feed, self.hint, self.seq = feed, hint, feed.seq
+
+    def read(self):
+        with self.feed.cond:
+            if not self.feed.cond.wait_for(lambda: self.feed.seq != self.seq, timeout=5):
+                raise RuntimeError(f"waiting for the phone/laptop browser camera: open {self.hint} on it and press Start")
+            self.seq = self.feed.seq
+            return self.feed.frame
+
+    def close(self):
+        pass
+
+
 class SdkSource:
+    """The arm's own (wrist) camera via the SDK. Not used for the scene: it can't see the beaker once grabbed."""
+
     def read(self):
         time.sleep(1 / 30)
         return sdk_bridge.get_sdk_frame()
@@ -103,12 +152,28 @@ class SdkSource:
         pass
 
 
-def open_source(spec, width, height):
+def open_source(spec, width, height, app):
+    spec = str(spec)
+    if spec == "browser":
+        return BrowserSource(app.feed, app.send_url)
     if spec == "sdk":
         return SdkSource()
-    if str(spec).lstrip("-").isdigit():
-        return CamSource(int(spec), width, height)
+    if spec.lstrip("-").isdigit() or "://" in spec:
+        return CamSource(spec, width, height)
     return FileSource(spec)
+
+
+def source_label(spec):
+    spec = str(spec)
+    if spec == "browser":
+        return "phone/browser camera"
+    if spec == "sdk":
+        return "arm camera (SDK)"
+    if spec.lstrip("-").isdigit():
+        return f"camera {spec}"
+    if "://" in spec:
+        return "network camera"
+    return Path(spec).name
 
 
 # ---------------------------------------------------------------- camera pipeline
@@ -127,12 +192,11 @@ class Pipeline(threading.Thread):
     def run(self):
         while self.running:
             try:
-                src = open_source(self.spec, *self.app.cam_size)
+                src = open_source(self.spec, *self.app.cam_size, self.app)
             except Exception as e:                      # noqa: BLE001
-                self.status, self.message = "error", f"camera {self.spec}: {e}"
+                self.status, self.message = "error", f"{source_label(self.spec)}: {e}"
                 time.sleep(3)                           # keep retrying: plug the camera in any time
                 continue
-            self.status, self.message = "ok", ""
             n, t_fps = 0, time.time()
             try:
                 while self.running:
@@ -142,6 +206,7 @@ class Pipeline(threading.Thread):
                     if img.ndim == 2:
                         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
                     self.process(img)
+                    self.status, self.message = "ok", ""          # only once frames actually arrive
                     n += 1
                     if time.time() - t_fps > 1:
                         self.fps, n, t_fps = n / (time.time() - t_fps), 0, time.time()
@@ -149,8 +214,10 @@ class Pipeline(threading.Thread):
                 self.status, self.message = "error", f"{e} (sdk_bridge.py)"
                 time.sleep(3)
             except Exception as e:                      # noqa: BLE001
-                self.status, self.message = "error", f"camera {self.spec}: {e}"
-                traceback.print_exc()
+                waiting = str(self.spec) == "browser"
+                self.status, self.message = ("waiting" if waiting else "error"), f"{source_label(self.spec)}: {e}"
+                if not waiting:
+                    traceback.print_exc()
                 time.sleep(1)
             finally:
                 src.close()
@@ -204,6 +271,10 @@ class App:
     def __init__(self, args):
         self.args = args
         self.lock = threading.Lock()
+        self.feed = BrowserFeed()
+        self.key = args.key
+        self.base_url = args.base_url
+        self.send_url = f"{args.base_url}/send" + (f"?key={args.key}" if args.key else "")
         self.cam_size = (args.width, args.height)
         DATA.mkdir(exist_ok=True)
         self.settings_path, self.session_path = DATA / "settings.json", DATA / "session.json"
@@ -292,7 +363,8 @@ class App:
 
     def state(self):
         def cam(p):
-            return dict(status=p.status, message=p.message, fps=round(p.fps, 1), size=p.size, spec=str(p.spec))
+            return dict(status=p.status, message=p.message, fps=round(p.fps, 1), size=p.size, spec=str(p.spec),
+                        label=source_label(p.spec), browser=str(p.spec) == "browser")
         sim = self.sim
         meas = self.session["measurements"]
         last = {k: next((m for m in reversed(meas) if m["kind"] == k), None) for k in ("initial", "final")}
@@ -302,6 +374,7 @@ class App:
         return dict(
             cams={k: cam(p) for k, p in self.pipes.items()},
             level_cam="level" if "level" in self.pipes else "main",
+            send_url=self.send_url, sender=dict(connected=self.feed.connected(), agent=self.feed.agent[:80]),
             sim=dict(status="off" if sim is None else sim.status,
                      message="started with --no-sim" if sim is None else sim.message,
                      mirroring=bool(sim and sim.mirroring), joint_msg="" if sim is None else sim.joint_msg),
@@ -402,7 +475,11 @@ class Server(ThreadingHTTPServer):
 
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/style.css": ("style.css", "text/css"), "/send": ("send.html", "text/html; charset=utf-8"),
+          "/send.js": ("send.js", "text/javascript")}
+MAX_FRAME = 8 * 1024 * 1024
+DENIED = (b"<!doctype html><meta name=viewport content='width=device-width'><body style='font:16px system-ui;padding:2em'>"
+          b"<h3>Access key needed</h3>Open the address printed in the server's terminal (it ends in <code>?key=...</code>).")
 
 
 def make_handler(app):
@@ -412,9 +489,23 @@ def make_handler(app):
         def log_message(self, fmt, *a):         # quiet: only errors
             pass
 
+        def allowed(self):
+            """Loopback is always allowed. Others need the key: ?key=... once (sets a cookie), then the cookie."""
+            self.cookie_out = None
+            if app.key is None or self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                return True
+            q = parse_qs(urlsplit(self.path).query).get("key", [None])[0]
+            if q is not None and secrets.compare_digest(q, app.key):
+                self.cookie_out = f"rua_key={app.key}; Path=/; SameSite=Strict; Max-Age=86400"
+                return True
+            c = SimpleCookie(self.headers.get("Cookie", ""))
+            return "rua_key" in c and secrets.compare_digest(c["rua_key"].value, app.key)
+
         def send(self, code, body, ctype="application/json"):
             b = body if isinstance(body, bytes) else json.dumps(body, default=float).encode()
             self.send_response(code)
+            if getattr(self, "cookie_out", None):
+                self.send_header("Set-Cookie", self.cookie_out)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Cache-Control", "no-store")
@@ -423,6 +514,8 @@ def make_handler(app):
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if not self.allowed():
+                return self.send(403, DENIED, "text/html; charset=utf-8")
             if path == "/favicon.ico":
                 return self.send(204, b"", "image/x-icon")
             if path in STATIC:
@@ -466,6 +559,16 @@ def make_handler(app):
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
+            if not self.allowed():
+                return self.send(403, {"error": "access key needed: open the URL printed by the server"})
+            if n > MAX_FRAME:
+                return self.send(413, {"error": "too large"})
+            if self.path.split("?")[0] == "/api/frame":       # JPEG from the /send page
+                try:
+                    app.feed.post(self.rfile.read(n), self.headers.get("User-Agent", ""))
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+                return self.send(200, {"ok": True, "streams": [k for k, p in app.pipes.items() if str(p.spec) == "browser"]})
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
                 out = self.action(self.path.split("?")[0], body)
@@ -559,16 +662,62 @@ def make_handler(app):
     return H
 
 
+def lan_ip():
+    """This computer's address on the local network (UDP connect sends no packets)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s_:
+            s_.connect(("10.255.255.255", 1))
+            return s_.getsockname()[0]
+    except OSError:
+        return socket.gethostbyname(socket.gethostname())
+
+
+def self_signed_cert():
+    """data/cert.pem + data/key.pem, made once with the openssl command."""
+    DATA.mkdir(exist_ok=True)
+    cert, key = DATA / "cert.pem", DATA / "key.pem"
+    if not (cert.is_file() and key.is_file()):
+        try:
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+                            "-out", str(cert), "-days", "60", "-subj", "/CN=rua-web"],
+                           check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            sys.exit(f"--https needs the openssl command to make a certificate ({e}). Install openssl, or use a "
+                     f"phone IP-camera app with --cam http://PHONE-IP:PORT/video instead.")
+    return str(cert), str(key)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cam", default="0", help="main camera: index, video/image file, or 'sdk' (sdk_bridge.get_sdk_frame)")
-    ap.add_argument("--level-cam", default=None, help="separate side camera for the beaker (default: the main camera)")
+    ap.add_argument("--cam", default="0", help="scene camera: index (laptop/USB), phone IP-camera URL, 'browser' "
+                    "(the /send page on a phone), a video/image file, or 'sdk' (arm camera)")
+    ap.add_argument("--level-cam", default=None, help="a second camera just for the beaker (default: the scene camera)")
+    ap.add_argument("--phone", action="store_true", help="phone browser camera: same as --cam browser --host 0.0.0.0 --https")
+    ap.add_argument("--https", action="store_true", help="serve HTTPS (self-signed); phones only allow the camera over HTTPS")
+    ap.add_argument("--key", default="auto", help="access key when reachable from other computers ('none' = no key)")
+    ap.add_argument("--list-cams", action="store_true", help="list camera indexes and exit")
     ap.add_argument("--width", type=int, default=None, help="camera width (default: calib_cam.yaml's, else 1280)")
     ap.add_argument("--height", type=int, default=None)
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow other computers (no password! it can move the arm)")
     ap.add_argument("--no-sim", action="store_true", help="don't start MuJoCo")
     args = ap.parse_args()
+    if args.list_cams:
+        from camera import list_cameras
+        cams = list_cameras()
+        print("\n".join(f"camera {i}: {w}x{h}" for i, w, h in cams) or "no cameras found")
+        return
+    if args.phone:
+        args.https = True
+        if args.host == "127.0.0.1":
+            args.host = "0.0.0.0"
+        if args.cam == "0":
+            args.cam = "browser"
+    local_only = args.host in ("127.0.0.1", "localhost", "::1")
+    args.key = None if local_only or args.key == "none" else (secrets.token_urlsafe(6) if args.key == "auto" else args.key)
+    scheme = "https" if args.https else "http"
+    lan = lan_ip() if args.host in ("0.0.0.0", "::") else args.host
+    args.base_url = f"{scheme}://{'localhost' if local_only else lan}:{args.port}"
     if args.width is None:
         try:
             _, _, (args.width, args.height) = vz.load_calib(vz.CALIB)
@@ -576,8 +725,18 @@ def main():
             args.width, args.height = 1280, 720
     app = App(args)
     srv = Server((args.host, args.port), make_handler(app))
-    print(f"RUA web UI: http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
-          f"   (calibration from {CALIB_DIR})   Ctrl+C to quit")
+    if args.https:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(*self_signed_cert())
+        # handshake in the handler thread, so one slow client can't block the server
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    k = f"?key={args.key}" if args.key else ""
+    print(f"RUA web UI:   {scheme}://localhost:{args.port}" + (f"   or from another device: {args.base_url}/{k}" if not local_only else ""))
+    if any(str(p.spec) == "browser" for p in app.pipes.values()):
+        print(f"PHONE CAMERA: open  {app.send_url}  on the phone (same Wi-Fi), accept the certificate warning, press Start")
+    if args.key:
+        print("  (no password apart from that key; anyone with the link can drive the arm: share it only with the team)")
+    print(f"  calibration from {CALIB_DIR}.  Ctrl+C to quit")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -116,7 +116,7 @@ def fit_homography(px_und, xy):
 
 class Vision:
     def __init__(self, calib=CALIB, table_map=TABLE_MAP, source=0, width=None, height=None):
-        """source: camera index (int), or a callable returning an image, or None (pass frames yourself)."""
+        """source: camera index or URL, or a callable returning an image, or None (pass frames yourself)."""
         self.K0, self.dist, self.calib_size = load_calib(calib)
         self.K = self.K0
         self.frame_size = self.calib_size
@@ -133,7 +133,7 @@ class Vision:
         elif source is not None:
             from camera import Reader
             w, h = (width, height) if width else self.calib_size
-            self._reader = Reader(int(source), w, h)
+            self._reader = Reader(source, w, h)
             self._reader.start()
             self._seq = 0
 
