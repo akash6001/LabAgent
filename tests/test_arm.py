@@ -41,6 +41,73 @@ def sample(pose="home", opening=0.8):
 
 
 @pytest.fixture
+def cloud(monkeypatch):
+    client = SimpleNamespace(
+        list_robots=AsyncMock(), resolve_arm_name=AsyncMock(), arm=lambda name: name
+    )
+
+    @asynccontextmanager
+    async def connect(**kwargs):
+        yield client
+
+    monkeypatch.setenv("RUA_API_URL", IDENTITY["server"])
+    monkeypatch.setenv("RUA_ROBOT", IDENTITY["robot"])
+    monkeypatch.setenv("RUA_ARM", IDENTITY["arm"])
+    monkeypatch.setattr(arm, "_token", AsyncMock(return_value="offline"))
+    monkeypatch.setattr("hebbian_rua.RuaClient", connect)
+    return client
+
+
+async def test_assignment_reads_overlap_and_still_match_hardware(cloud):
+    inventory, state = asyncio.Event(), asyncio.Event()
+
+    async def list_robots():
+        inventory.set()
+        await state.wait()
+        device = SimpleNamespace(role="assigned", id="123", feedback_fresh=True)
+        return [SimpleNamespace(id="abc", arms=[device], can_control=False)]
+
+    async def resolve_arm_name(name):
+        state.set()
+        await inventory.wait()
+        return name
+
+    cloud.list_robots.side_effect = list_robots
+    cloud.resolve_arm_name.side_effect = resolve_arm_name
+    async with asyncio.timeout(1), arm.connection() as (client, name, identity, control):
+        assert client is cloud and name == "assigned" and identity == IDENTITY and not control
+    cloud.list_robots.assert_awaited_once()
+    cloud.resolve_arm_name.assert_awaited_once_with("assigned")
+    cloud.resolve_arm_name.side_effect = None
+    cloud.resolve_arm_name.return_value = "other"
+    with pytest.raises(ArmError, match="no longer includes"):
+        async with arm.connection():
+            pytest.fail("An unmatched role must never be exposed.")
+
+
+async def test_discovery_failure_cancels_the_other_read_before_closing(cloud):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def list_robots():
+        await started.wait()
+        raise OSError("private connection details")
+
+    async def resolve_arm_name(name):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    cloud.list_robots.side_effect = list_robots
+    cloud.resolve_arm_name.side_effect = resolve_arm_name
+    with pytest.raises(ArmError, match="communication failed") as error:
+        async with asyncio.timeout(1), arm.connection():
+            pytest.fail("A failed lookup cannot authorize an arm.")
+    assert cancelled.is_set() and "private" not in str(error.value)
+
+
+@pytest.fixture
 def device(tmp_path, monkeypatch):
     controller = SimpleNamespace(
         state=AsyncMock(side_effect=sample),
@@ -74,6 +141,7 @@ def save_profile(robot, **changes):
 
 def completed():
     record = SimpleNamespace(
+        command_id="lift-command",
         command=SimpleNamespace(),
         phase=SimpleNamespace(kind="finished", completion=SimpleNamespace(outcome="completed")),
     )
@@ -432,11 +500,18 @@ async def test_unknown_outcome_preserved_when_brake_unconfirmed(device):
     controller.start_job.assert_awaited_once()
 
 
-def lift_state(z=0.10):
+def lift_state(z=0.10, *, command="previous"):
     state = sample(opening=0.115)
     state.controller = "ik"
+    state.last_command = SimpleNamespace(command_id=command)
     state.tool = SimpleNamespace(position=[0.25, 0.0, z], quaternion=[0.0, 0.0, 0.0, 1.0])
     return state
+
+
+def lifted(z=0.12):
+    after = lift_state(z, command="lift-command")
+    after.measured_joints = [0.05] * 5
+    return after
 
 
 def preview(candidates, **changes):
@@ -466,9 +541,7 @@ def preview(candidates, **changes):
 
 async def test_lift_without_teaching_uses_validated_joint_solution_once(device):
     robot, controller = device
-    after = lift_state(0.120)
-    after.measured_joints = [0.05] * 5
-    controller.state.side_effect = [lift_state(), lift_state(), lift_state(), after]
+    controller.state.side_effect = [lift_state() for _ in range(4)] + [lifted(), lifted()]
     controller.preview_poses = AsyncMock(side_effect=preview)
     controller.start_job.return_value = SimpleNamespace(
         id="up", wait=AsyncMock(return_value=completed())
@@ -477,7 +550,8 @@ async def test_lift_without_teaching_uses_validated_joint_solution_once(device):
     assert probe["lift_ready"] and not probe["ready"] and probe["xyz_mm"] == [250, 0, 100]
     controller.start_job.assert_not_called()
     progress = AsyncMock()
-    await robot.lift(progress, guard=lambda: None)
+    result = await robot.lift(progress, guard=lambda: None)
+    assert result == {"start_z_mm": 100, "end_z_mm": 120, "rise_mm": 20, "run_id": "up"}
     candidate = controller.preview_poses.await_args.args[0][0]
     assert candidate.pose.position == pytest.approx([0.25, 0, 0.12])
     assert candidate.pose.orientation.quaternion == [0, 0, 0, 1]
@@ -525,14 +599,14 @@ async def test_lift_rejects_stale_revision_between_preview_and_dispatch(device):
 
 async def test_lift_fails_when_reported_success_has_no_measured_rise(device):
     robot, controller = device
-    controller.state.side_effect = lift_state
+    controller.state.side_effect = lambda: lift_state(command="lift-command")
     controller.preview_poses = AsyncMock(side_effect=preview)
     controller.start_job.return_value = SimpleNamespace(
         id="up", wait=AsyncMock(return_value=completed())
     )
     await robot.probe()
     progress = AsyncMock()
-    with pytest.raises(ArmError, match="Cannot confirm"):
+    with pytest.raises(ArmError, match="Cannot confirm.*Start Z 100.*End Z 100.*run up"):
         await robot.lift(progress, guard=lambda: None)
     controller.start_job.assert_awaited_once()
     controller.stop.assert_awaited_once()
@@ -580,6 +654,7 @@ async def test_lift_brakes_if_jaws_shift(device):
         lift_state(),
         lift_state(),
         lift_state(),
+        lift_state(),
         changed,
         sample(),
         sample(),
@@ -591,3 +666,135 @@ async def test_lift_brakes_if_jaws_shift(device):
         await robot.lift(AsyncMock(), guard=lambda: None)
     controller.start_job.assert_awaited_once()
     controller.stop.assert_awaited_once()
+
+
+async def test_lift_ignores_cached_hold_and_stale_preflight_then_reports_measured_rise(device):
+    robot, controller = device
+    checked = lift_state()
+    start = lift_state()
+    joining = lift_state()
+    prior = lifted()
+    before = lift_state(0.101)
+    after = lifted(0.1195)
+    controller.state.side_effect = [
+        checked,
+        checked,
+        start,
+        gap(),
+        start,
+        joining,
+        joining,
+        before,
+        prior,  # command id matches but timestamp predates submission
+        lift_state(),  # a newer sample still carries the previous command
+        after,
+        after,
+        lifted(0.1195),
+    ]
+    controller.preview_poses = AsyncMock(side_effect=preview)
+    controller.start_job.return_value = SimpleNamespace(
+        id="up", wait=AsyncMock(return_value=completed())
+    )
+    await robot.probe()
+    result = await robot.lift(AsyncMock(), guard=lambda: None)
+    assert result == {"start_z_mm": 101, "end_z_mm": 119.5, "rise_mm": 18.5, "run_id": "up"}
+    controller.start_job.assert_awaited_once()
+    controller.stop.assert_not_called()
+    assert controller.state.await_count == 13
+
+
+async def test_lift_never_dispatches_on_duplicate_session_samples(device, monkeypatch):
+    robot, controller = device
+    monkeypatch.setattr(arm, "RECOVERY_SECONDS", 0.12)
+    frames = [lift_state(), lift_state(), lift_state()]
+    controller.state.side_effect = lambda: frames.pop(0) if len(frames) > 1 else frames[0]
+    controller.preview_poses = AsyncMock(side_effect=preview)
+    await robot.probe()
+    with pytest.raises(ArmError, match="Stale feedback persisted.*Start Z"):
+        await robot.lift(AsyncMock(), guard=lambda: None)
+    controller.start_job.assert_not_called()
+    controller.stop.assert_not_called()
+
+
+async def test_lift_requires_post_completion_command_identity(device, monkeypatch):
+    robot, controller = device
+    monkeypatch.setattr(arm, "RECOVERY_SECONDS", 0.15)
+    controller.state.side_effect = lambda: lift_state(0.120 if controller.start_job.called else 0.100)
+    controller.preview_poses = AsyncMock(side_effect=preview)
+    controller.start_job.return_value = SimpleNamespace(
+        id="up", wait=AsyncMock(return_value=completed())
+    )
+    await robot.probe()
+    progress = AsyncMock()
+    with pytest.raises(ArmError, match="No fresh hold.*Start Z.*run up") as err:
+        await robot.lift(progress, guard=lambda: None)
+    assert "End Z" not in str(err.value)
+    controller.start_job.assert_awaited_once()
+    controller.stop.assert_awaited_once()
+    progress.assert_not_called()
+
+
+async def test_brake_precedes_late_admission_and_specific_cancellation(device):
+    robot, controller = device
+    braked = asyncio.Event()
+    run = SimpleNamespace(id="pending", wait=AsyncMock(), cancel=AsyncMock())
+
+    async def admission(*args, **kwargs):
+        await asyncio.wait_for(braked.wait(), 1)
+        return run
+
+    async def brake():
+        braked.set()
+        return SimpleNamespace(completed=True)
+
+    controller.start_job.side_effect = admission
+    controller.stop.side_effect = brake
+    controller.state.side_effect = lambda: (
+        gap() if controller.start_job.called and not braked.is_set() else lift_state()
+    )
+    controller.preview_poses = AsyncMock(side_effect=preview)
+    await robot.probe()
+    with pytest.raises(arm._StaleFeedback, match="Stale arm feedback.*Start Z"):
+        await robot.lift(AsyncMock(), guard=lambda: None)
+    controller.stop.assert_awaited_once()
+    controller.start_job.assert_awaited_once()
+    run.cancel.assert_awaited_once()
+    run.wait.assert_not_called()
+
+
+async def test_lift_brakes_and_cancels_specific_running_job_on_monitoring_fault(device):
+    robot, controller = device
+    braked = asyncio.Event()
+    running = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def wait():
+        running.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Even cleanup of the local HTTP waiter must not delay the brake.
+            await asyncio.wait_for(braked.wait(), 1)
+            cleaned.set()
+
+    async def brake():
+        braked.set()
+        return SimpleNamespace(completed=True)
+
+    async def cancel():
+        await asyncio.wait_for(braked.wait(), 1)
+
+    run = SimpleNamespace(id="active", wait=wait, cancel=AsyncMock(side_effect=cancel))
+    controller.start_job.return_value = run
+    controller.stop.side_effect = brake
+    controller.state.side_effect = lambda: (
+        gap() if running.is_set() and not braked.is_set() else lift_state()
+    )
+    controller.preview_poses = AsyncMock(side_effect=preview)
+    await robot.probe()
+    with pytest.raises(arm._StaleFeedback, match="Stale arm feedback"):
+        await robot.lift(AsyncMock(), guard=lambda: None)
+    controller.stop.assert_awaited_once()
+    controller.start_job.assert_awaited_once()
+    run.cancel.assert_awaited_once()
+    assert cleaned.is_set()

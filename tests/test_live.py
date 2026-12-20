@@ -75,6 +75,22 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_awaited_once_with("pick_cylinder", {})
 
+    async def test_natural_cylinder_request_still_requires_one_clear_target(self):
+        for i, phrase in enumerate(
+            [
+                "Could you describe the measuring cylinder in front of you?",
+                "Go grab the measuring cylinder in front of you if it looks empty.",
+                "Go grab the measuring cylinder in front of you and pour it.",
+                "Go grab the measuring cylinder or the flask.",
+                "Go grab the measuring cylinder in front of you.",
+            ]
+        ):
+            await self.say(phrase)
+            self.call.updated -= 1
+            await self.call.handle(proposal("pick_cylinder", f"pickup-{i}"))
+            await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_awaited_once_with("pick_cylinder", {})
+
     async def test_auth_and_transport(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
             self.assertFalse(self.session.configured)
@@ -94,7 +110,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.session.connect("v=0"), "answer")
             self.assertTrue(self.session.connected)
             request = post.await_args.kwargs["json"]
-            self.assertEqual(request["session"]["model"], "gpt-live-1.1")
+            self.assertEqual(request["session"]["model"], "gpt-live-1.2")
             backend = request["session"]["delegation"]["responses"]
             self.assertEqual(backend["model"], "gpt-6.3-astra")
             self.assertEqual(backend["service_tier"], "priority")
@@ -104,12 +120,9 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(attach.await_args.args[0].endswith("/sess_1/attach"))
             with self.assertRaisesRegex(RuntimeError, "already open"):
                 await self.session.connect("v=0")
-            await self.session.notify("Observation saved.")
             await self.session.close()
             self.assertFalse(self.session.connected)
-            self.assertEqual(
-                [event["type"] for event in self.ws.sent], ["session.commentary.append", "session.close"]
-            )
+            self.assertEqual([event["type"] for event in self.ws.sent], ["session.close"])
 
     async def test_call_dedupe_transcript_and_continuation(self):
         await self.say("Neutralise")
@@ -140,6 +153,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status",
                 "pick_cylinder",
+                "move_relative",
                 "inspect_camera",
                 "lift",
                 "pour",
@@ -155,7 +169,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                 "rehome",
             },
         )
-        for name in ("lift", "record_note", "record_measurements"):
+        for name in ("lift", "move_relative", "record_note", "record_measurements"):
             self.assertTrue(tools[name]["strict"])
             self.assertEqual(
                 tools[name]["parameters"],
@@ -480,7 +494,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         for index, phrase in enumerate(
             [
                 "Could you please not move the arm up by 10 millimeters?",
-                "Could you move the arm up by 10 millimeters?",
+                "Could you tell me whether the arm can go up by 10 millimeters?",
                 "Could you please move the arm up by 10 millimeters if I asked?",
                 "Would you please move the arm up by 15 millimeters?",
                 "What if you could move the arm up by 10 millimeters?",
@@ -506,9 +520,16 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             [
                 "Move up 20 millimeters.",
                 "Raise the arm 2 centimeters.",
+                "Move the arm up two centimetre",
+                "Move up like 20 millimeter",
+                "Can you move the arm up two centimetres?",
+                "Can you raise the arm 2 centimeters?",
+                "Could you raise the arm up by exactly two centimetres?",
+                "Would you move the arm 2 cm upwards for me?",
                 "Please lift the gripper by two centimetres.",
                 "LabAgent, move your arm up by twenty millimetres.",
                 "Raise arm 20mm!",
+                "Up 2 cm",
                 "Move the arm 2 cm up.",
             ],
             1,
@@ -523,7 +544,16 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_lift_from_ambiguous_stale_wrong_or_repeated_command(self):
         for number, phrase in enumerate(
             [
-                "Can you raise the arm 2 centimeters?",
+                "Are you able to raise the arm 2 centimeters?",
+                "How would you raise the arm 2 centimeters?",
+                "Can you raise the arm two centimetres if I ask?",
+                "Can you move up two centimetres or two millimetres?",
+                "Raise the arm two millimeter",
+                "Move up 2 cm, actually 2 mm.",
+                "Move up 2 cm vs 2 mm.",
+                "Raise the arm down 2 cm.",
+                "Move up minus 20 mm.",
+                "Move up like a bit.",
                 "Do not move up 20 millimeters.",
                 "Raise the arm.",
                 "Move down 20 mm.",
@@ -541,6 +571,85 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.call.updated -= 11
         await self.call.handle(proposal("lift", "stale"))
         await self.call.handle(proposal("lift", "parameters", '{"distance":20}'))
+        await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_not_awaited()
+
+    async def test_two_millimetres_is_a_small_translation_never_the_lift_shortcut(self):
+        self.dispatch.return_value = {"xyz_mm": [100, 20, 55], "quaternion": [0, 0, 0, 1]}
+        for index, (phrase, rise) in enumerate(
+            [
+                ("Raise the arm two millimeter", 20),
+                ("Move up two centimetres", 2),
+                ("Move up two centimetres", 20),
+                ("Move up two centimetres or two millimetres", 2),
+                ("Raise the arm two millimeter", 2),
+                ("Could you move the arm up by 10 millimeters?", 10),
+            ]
+        ):
+            job = {
+                "purpose": "Raise the gripper",
+                "steps": [
+                    {
+                        "goal": {
+                            "position_mm": [100, 20, 55 + rise],
+                            "orientation": {"quaternion": [0, 0, 0, 1]},
+                        }
+                    }
+                ],
+            }
+            await self.say(phrase)
+            self.call.updated -= 1
+            await self.call.handle(proposal("run_job", f"translate-{index}", json.dumps(job)))
+            await asyncio.gather(*self.call.pending)
+            if index < 4:
+                self.assertTrue(
+                    all(call.args[0] == "observe_robot" for call in self.dispatch.await_args_list)
+                )
+            else:
+                self.dispatch.assert_awaited_with("run_job", job)
+            self.dispatch.reset_mock()
+
+    async def test_relative_command_dispatches_once_without_model_pose_roundtrips(self):
+        for i, (words, axis, delta) in enumerate(
+            [
+                ("Raise the arm two millimeter", 2, 2),
+                ("Left five millimetres", 1, 5),
+                ("Up 2 mm", 2, 2),
+                ("Backwards 1 cm", 0, -10),
+                ("Can you move the gripper right 2 cm?", 1, -20),
+                ("Go forward one centimetre.", 0, 10),
+                ("Lower the arm by 3.5 mm.", 2, -3.5),
+            ]
+        ):
+            await self.say(words)
+            self.call.updated -= 1
+            await self.call.handle(proposal("move_relative", f"move-{i}"))
+            await asyncio.gather(*self.call.pending)
+            self.dispatch.assert_awaited_once_with("move_relative", {"axis": axis, "delta_mm": delta})
+            self.dispatch.reset_mock()
+            await self.call.handle(proposal("move_relative", f"again-{i}"))
+            await asyncio.gather(*self.call.pending)
+            self.dispatch.assert_not_awaited()
+
+    async def test_relative_move_cannot_override_transcript_or_lift(self):
+        for i, words in enumerate(
+            [
+                "Go up 2 cm.",
+                "Move up 4 cm",
+                "Move down a bit",
+                "Move right 2 cm or left 3 cm",
+                "Don't move right 1 cm",
+                "Move forward 1 cm if clear",
+                "Move forward 1 cm then back 5 mm",
+            ]
+        ):
+            await self.say(words)
+            self.call.updated -= 1
+            await self.call.handle(proposal("move_relative", f"bad-{i}"))
+            await asyncio.gather(*self.call.pending)
+        await self.say("Move up 2 mm.")
+        self.call.updated -= 1
+        await self.call.handle(proposal("move_relative", "override", '{"axis":2,"delta_mm":20}'))
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_not_awaited()
 
@@ -576,6 +685,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_permission_from_images_assistant_negation_or_stale_speech(self):
         await self.call.handle({"type": "session.output_transcript.delta", "delta": "Pour the vinegar."})
+        self.assertFalse(self.call.timers)
         await self.call.handle(proposal("pour"))
         await asyncio.gather(*self.call.pending)
         for phrase, age in [

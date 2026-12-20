@@ -302,37 +302,67 @@ class NativeTools:
             raise ArmError("Expected a read-only RUA tool.")
         _json(args)
         async with connection() as (client, arm, _, _):
-            tools = _tools(client, arm)
             async with asyncio.timeout(14):
                 if name == "preview_pose":
-                    return {"results": await _preview(tools, args)}
+                    return {"results": await _preview(_tools(client, arm), args)}
                 if args.get("source") == "last_job_run":
                     return {
                         "last_job_run": self._history,
                         "images": "Refer to the live camera and notebook.",
                     }
-                result = await tools.execute_one(_call(name, args))
-                _success(result)
+                if args == {"source": "current"}:
+                    joint_names = (await client.state()).joint_names
+                else:
+                    result = await _tools(client, arm).execute_one(_call(name, args))
+                    _success(result)
+                    joint_names = result.data["joint_names"]
                 state = await _stationary(arm)
                 return {
                     **_facts(state),
-                    "joint_names": result.data["joint_names"],
+                    "joint_names": joint_names,
                     "units": "World XYZ in millimeters, joints in degrees, quaternion xyzw, jaw 0 closed to 1 open.",
                 }
 
     async def prepare(self, name, args):
+        return await self._prepare(name, args)
+
+    async def prepare_translation(self, axis: int, delta_mm: float) -> dict:
+        """Bind a relative request to the same measured pose used for its RUA preview."""
+        return await self._prepare("run_job", {}, translation=(axis, delta_mm))
+
+    async def _prepare(self, name, args, *, translation=None):
         if self._busy or name not in {"run_job", "rehome"} or not isinstance(args, dict):
             raise ArmError("A motion plan is unavailable.")
         self._pending = None
         self._epoch += 1
         epoch = self._epoch
         args = json.loads(_json(args))
+        if translation is not None:
+            axis, delta_mm = translation
+            if type(axis) is not int or axis not in (0, 1, 2):
+                raise ArmError("Select one robot axis, X, Y or Z.")
+            delta_mm = _number(delta_mm, -35, 35)
+            if not delta_mm:
+                raise ArmError("Translation requires a nonzero distance.")
+            if axis == 2 and delta_mm == 20:
+                raise ArmError("Use the dedicated empty-gripper lift for a 20 mm rise.")
         async with connection() as (client, arm, identity, control):
             if not control:
                 raise ArmError("The signed-in RUA account lacks control permission.")
             async with asyncio.timeout(12):
                 state = await _stationary(arm, verify=_at_rest)
                 self._check_contact(state)
+                if translation is not None:
+                    target = _mm(state.tool.position)
+                    target[axis] += delta_mm
+                    goal = {
+                        "position_mm": target,
+                        "orientation": {"quaternion": list(state.tool.quaternion)},
+                    }
+                    args = {
+                        "purpose": f"Move {delta_mm:+g} mm along the robot {'XYZ'[axis]} axis.",
+                        "steps": [{"goal": goal}],
+                    }
                 speed = (await client.state()).max_joint_speed
                 plan = await _plan(_tools(client, arm), state, name, args, speed)
                 _unchanged(state, await _feedback(arm))
@@ -501,7 +531,7 @@ class NativeTools:
                     await asyncio.wait([task], timeout=0.1)
                     check()
                     if not task.done():
-                        current = await _feedback(arm)
+                        current = await _feedback(arm, monitoring=True)
                         if current.revision != before.revision:
                             raise ArmError("Arm revision changed during motion.")
                         _monitor(current, before, target)

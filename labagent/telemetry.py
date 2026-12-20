@@ -25,6 +25,7 @@ class Telemetry:
         self._identity = {}
         self._can_control = False
         self._state = None
+        self._joint_names = []
         self._sampled_ns = None
         self._clock = None
         self._retry_at = 0
@@ -68,6 +69,22 @@ class Telemetry:
             "retry_in_s": max(0, math.ceil(self._retry_at - time.monotonic())),
         }
 
+    def scene(self) -> dict:
+        """One measured pose, with no target, credentials or command history."""
+        snap = self.snapshot()
+        state = self._state if snap["online"] else None
+        base = state.base_pose if state else None
+        return {
+            "online": snap["online"],
+            "mode": snap["mode"],
+            "arm": snap["arm"],
+            "age_ms": snap["age_ms"],
+            "jointNames": self._joint_names if state else [],
+            "measuredJoints": list(state.measured_joints) if state else [],
+            "gripperOpening": snap["opening"],
+            "basePose": base.model_dump(mode="json") if base else None,
+        }
+
     async def run(self) -> None:
         """Keep a single SDK event stream. Recreate the client to renew its credentials."""
         if self._running:
@@ -81,6 +98,8 @@ class Telemetry:
                     async with _subscription() as (client, arm, identity, control, clock):
                         self._can_control = control
                         generation = client.change_stamp()[1]
+                        async with asyncio.timeout(STREAM_TIMEOUT):
+                            self._joint_names = list((await client.state()).joint_names)
                         if self._identity != identity:
                             self._sampled_ns = None
                         self._identity = identity
@@ -98,6 +117,7 @@ class Telemetry:
                                 raise ArmError("RUA arm assignment changed. Refreshing feedback.")
                             self._clock = clock
                             clock.observe(state)
+                            clock.latest = state
                             self._state = state
                             self._sampled_ns = (
                                 int(state.sampled_unix_nano.root) if state.sampled_unix_nano else None

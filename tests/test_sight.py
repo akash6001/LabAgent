@@ -1,4 +1,4 @@
-"""Offline tests for the one-image observation request."""
+"""Offline tests for wrist-only and paired Astra observations."""
 
 import base64
 import json
@@ -11,6 +11,8 @@ from labagent.arm import ArmError
 
 FRAME = b"\xff\xd8private-image\xff\xd9"
 DATA_URL = "data:image/jpeg;base64," + base64.b64encode(FRAME).decode()
+PHONE = b"\xff\xd8private-phone-image\xff\xd9"
+PHONE_URL = "data:image/jpeg;base64," + base64.b64encode(PHONE).decode()
 
 
 @pytest.fixture
@@ -55,6 +57,46 @@ async def test_one_image_no_tools_or_storage(calls):
     assert body["input"] == [
         {"role": "user", "content": [{"type": "input_image", "image_url": DATA_URL}]}
     ]
+
+
+async def test_two_labelled_images_share_one_read_only_astra_request(calls):
+    message = {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "The gripper is visible in both views."}],
+    }
+    requests = calls(httpx.Response(200, json={"status": "completed", "output": [message]}))
+    assert await sight.describe(FRAME, phone=PHONE) == "The gripper is visible in both views."
+    (request,) = requests
+    body = json.loads(request.content)
+    assert body["model"] == "gpt-6.3-astra" and body["service_tier"] == "fast"
+    assert body["store"] is False and "tools" not in body
+    assert body["input"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "RUA wrist"},
+                {"type": "input_image", "image_url": DATA_URL},
+                {"type": "input_text", "text": "External phone"},
+                {"type": "input_image", "image_url": PHONE_URL},
+            ],
+        }
+    ]
+
+
+async def test_invalid_phone_is_not_silently_omitted_and_phone_data_cannot_be_echoed(calls):
+    message = {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "Here is the phone data " + PHONE_URL}],
+    }
+    requests = calls(httpx.Response(200, json={"status": "completed", "output": [message]}))
+    with pytest.raises(ArmError):
+        await sight.describe(FRAME, phone=b"bad")
+    assert not requests
+    with pytest.raises(ArmError) as error:
+        await sight.describe(FRAME, phone=PHONE)
+    assert len(requests) == 1 and PHONE_URL not in str(error.value)
 
 
 @pytest.mark.parametrize(

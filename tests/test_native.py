@@ -58,7 +58,10 @@ def bench(monkeypatch):
         assert kwargs == {"client": "LabAgent", "record": True}
         yield
 
-    client = NS(session=fake_session, state=AsyncMock(return_value=NS(max_joint_speed=2.5)))
+    client = NS(
+        session=fake_session,
+        state=AsyncMock(return_value=NS(max_joint_speed=2.5, joint_names=list("abcde"))),
+    )
     arm = NS(state=AsyncMock(side_effect=state), name="assigned")
     sdk = NS(execute_one=AsyncMock(), cancel_active_jobs=AsyncMock())
 
@@ -106,6 +109,102 @@ async def test_observe_and_planning_have_no_motion(bench):
         "observe_robot",
         "preview_pose",
     ]
+
+
+async def test_current_observation_uses_feedback_without_an_sdk_observation(bench):
+    tools, arm, sdk = bench
+    info = await tools.read("observe_robot", {"source": "current"})
+    assert info["joint_names"] == list("abcde")
+    assert info["xyz_mm"] == [250.0, 0.0, 150.0] and info["opening"] == 0.5
+    arm.state.assert_awaited_once()
+    sdk.execute_one.assert_not_called()
+    async with native.connection() as (client, *_):
+        client.state.assert_awaited_once()
+    await tools.read("observe_robot", {"source": "current", "extra": True})
+    sdk.execute_one.assert_awaited_once()
+
+
+@pytest.mark.parametrize("axis,delta", [(0, 35), (1, -35), (2, 2), (2, -20), (0, 20)])
+async def test_relative_translation_uses_one_measured_pose_and_preserves_orientation(bench, axis, delta):
+    tools, arm, sdk = bench
+    start = state()
+    start.tool.position = [0.125, -0.025, 0.21]
+    start.tool.quaternion = [0.0, 0.0, 0.6, 0.8]
+    arm.state.side_effect = [start, start]
+    target = [125.0, -25.0, 210.0]
+    target[axis] += delta
+    goal = {"position_mm": target, "orientation": {"quaternion": start.tool.quaternion}}
+    respond = sdk.execute_one.side_effect
+
+    async def preview(call):
+        assert call.name == "preview_pose"
+        assert call.arguments["poses"] == [{"pose": {**goal, SPEED: native.MAX_SPEED}}]
+        reply = await respond(call)
+        projected = reply.data["results"][0]["answer"]["projection"]["outcome"]["pose"]
+        projected.update(position=[n / 1000 for n in target], quaternion=start.tool.quaternion)
+        return reply
+
+    sdk.execute_one.side_effect = preview
+    plan = await tools.prepare_translation(axis, delta)
+    assert plan["name"] == "run_job" and plan["args"]["steps"] == [{"goal": goal}]
+    assert plan["preview"][0]["xyz_mm"] == target
+    assert plan["xyz_mm"] == [125.0, -25.0, 210.0]
+    assert arm.state.await_count == 2
+    sdk.execute_one.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "axis,delta",
+    [
+        (-1, 2),
+        (3, 2),
+        (True, 1),
+        (0.0, 5),
+        (0, False),
+        (2, 20),
+        (1, 0),
+        (2, -35.001),
+        (0, 36),
+        (0, math.nan),
+        (0, math.inf),
+        (0, "5"),
+    ],
+)
+async def test_invalid_or_reserved_translation_never_reaches_robot(bench, axis, delta):
+    tools, arm, sdk = bench
+    with pytest.raises(ArmError):
+        await tools.prepare_translation(axis, delta)
+    arm.state.assert_not_called()
+    sdk.execute_one.assert_not_called()
+
+
+async def test_translation_uses_normal_preview_and_unchanged_checks(bench):
+    tools, arm, sdk = bench
+    with pytest.raises(ArmError, match="target error"):
+        await tools.prepare_translation(2, 2)  # mocked RUA projects +10 mm
+    changed = state()
+    changed.revision += 1
+    arm.state.side_effect = [state(), changed]
+    with pytest.raises(ArmError, match="changed"):
+        await tools.prepare_translation(2, 10)
+    assert [entry.args[0].name for entry in sdk.execute_one.await_args_list] == ["preview_pose"] * 2
+
+
+async def test_translation_is_a_single_use_normal_job(bench):
+    tools, arm, sdk = bench
+    plan = await tools.prepare_translation(2, 10)
+    final = state()
+    final.tool.position[2] = 0.16
+    arm.state.side_effect = [state(), final]
+    info = await tools.execute("run_job", plan["args"], plan, lambda: None)
+    assert info["completed"] and info["xyz_mm"] == [250, 0, 160]
+    with pytest.raises(ArmError, match="No active"):
+        await tools.execute("run_job", plan["args"], plan, lambda: None)
+    assert [entry.args[0].name for entry in sdk.execute_one.await_args_list] == [
+        "preview_pose",
+        "run_job",
+    ]
+    assert sdk.execute_one.await_args.kwargs == {"expected_revision": 21}
 
 
 @pytest.mark.parametrize(

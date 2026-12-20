@@ -1,15 +1,21 @@
 # Voice and camera
 
-[GPT-Live 1.1](https://developers.openai.com/api/docs/models/gpt-live-1.1) receives microphone audio over WebRTC. It handles conversation and notebook requests. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) handles robot decisions and tool calls. The [Live delegation](https://developers.openai.com/api/docs/guides/live-delegation) configuration requests Fast mode with `service_tier="priority"` and sequences tool calls. Direct Responses vision queries and viewer pickups use `fast`. The service can change the actual processing tier. See [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) for costs and limits.
+[GPT-Live 1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) receives microphone audio over WebRTC. It handles spoken instructions and notebook requests. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) handles robot decisions and tool calls. The [Live delegation](https://developers.openai.com/api/docs/guides/live-delegation) configuration requests Fast mode with `service_tier="priority"` and sequences tool calls. Direct Responses vision queries and viewer pickups use `fast`. The service can change the actual processing tier. See [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) for costs and limits.
 
-The browser displays the RUA wrist camera independently. “What do you see?” sends a fresh still to Astra. A pickup uses the viewer's selected wrist camera. Keep sensitive labels and private conversations outside the capture area. The local notebook can include transcripts and camera evidence.
+When silent control connects, GPT-Live 1.2 also receives camera video. The browser combines the wrist and phone views when both are available. Keep sensitive labels and private conversations outside the capture area. The local notebook can include transcripts and camera evidence.
 
-## Start a conversation
+## Start silent control
 
 1. Set `OPENAI_API_KEY` in the server environment. The project needs Live API access and permission to use the chosen reasoning model. The default is `gpt-6.3-astra`. `LABAGENT_REASONING_MODEL` overrides the managed delegation model only. The viewer and vision helper use Astra.
-2. Open the local application on `localhost` in a browser with WebRTC support. Allow microphone, camera and audio playback. Verify the intended bench view. Use a fixed camera for calibrated readings.
-3. Check the bench, keep people clear of the arm and keep the physical stop accessible. Select **Start voice**. While connected, a spoken request can move the arm directly after automatic checks. Keep other speakers and recorded audio out of microphone range.
-4. Ask “What is the arm status?” Check the notebook for your instruction and the answer. If captions arrive without speech, check the browser's selected output and autoplay permission. End the voice session before leaving the bench.
+2. Open [Bench](http://127.0.0.1:8810/?camera=wrist) in a browser with WebRTC support. Allow microphone access. Check the wrist image and the [optional phone view](../rua_web/README.md). Open **3D arm** to check the measured pose alongside the cameras.
+3. Check the bench, keep people clear of the arm and keep the physical stop accessible. Select **Start silent control**. A spoken request can move the arm directly after automatic checks, without further confirmation. Keep other speakers and recorded audio out of microphone range.
+4. Ask “What is the arm status?” Read the on-screen result and check the notebook. Spoken replies are disabled. Select **End silent control** before leaving the bench.
+
+## Which images are used
+
+- **Compare views** requests a fresh wrist and phone pair for Astra. It saves the images and observation to the notebook without requesting motion. If either view is stale, wait for both feeds to recover.
+- **Save observation** records the primary view on the current trial. Review evidence in **Notebook**.
+- For a requested pickup, Astra uses live wrist video from the viewer and a phone still when available at pickup. The phone reference can become outdated as the arm moves. Neither image is calibrated for distance, volume or secure grip. Verify the outcome in person.
 
 ## What the operator can request
 
@@ -50,7 +56,7 @@ Recognition can be late or mistaken. Voice control does not identify the speaker
 
 The wrist camera subscribes to the named RUA video feed with a watch-only LiveKit grant. The first connection must succeed before automatic recovery starts. If it fails, check the publisher in RUA and connect again.
 
-After a disconnect, mute or interrupted stream, LabAgent requests fresh watch access for the same camera. It retries after 1, 2, 4, 8 and then 16 seconds between attempts. Selecting **Stop camera** cancels an active connection or a pending retry. A change of camera name requires a new manual connection.
+After a disconnect, mute or interrupted stream, LabAgent requests fresh watch access for the same camera. It retries after 1, 2, 4, 8 and then 16 seconds between attempts. Selecting **Camera off** cancels an active connection or a pending retry. A change of camera name requires a new manual connection.
 
 Reconnection restores only the picture. Inspect the bench and verify the live video before starting a new voice session or requesting a motion. The wrist camera moves with the gripper. A calibration made with a fixed bench camera does not apply to a moving wrist view.
 

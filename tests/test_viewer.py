@@ -1,11 +1,12 @@
 """Contract tests for the viewer relay. All SDK and HTTP access stays in memory."""
 
 import asyncio
+import base64
 import json
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -17,6 +18,7 @@ from labagent.arm import ArmError
 IDENTITY = {"server": "https://cloud.invalid", "robot": str(uuid4()), "arm": "left", "arm_id": "arm7"}
 CAMERA = "host_arm7_wrist"
 KEY = "sk-test-do-not-export"
+PHONE = b"\xff\xd8\xff\xe0phone-reference\xff\xd9"
 
 
 @pytest.fixture
@@ -107,6 +109,11 @@ def rig(monkeypatch):
                 "phase": {"state": "running"},
                 "output": [f"Unsafe provider error {KEY}"],
             }
+            history = device.current["request"]
+            if images := history.pop("promptImages", []):
+                history["attachmentFilenames"] = [image["filename"] for image in images]
+                if device.failure == "other-photo":
+                    history["attachmentFilenames"] = ["unexpected.jpg"]
             if device.failure == "unrelated":
                 device.current["request"]["task"] = "A different run"
             if device.failure in {"unrelated", "lost"}:
@@ -171,7 +178,55 @@ async def test_pickup_reports_viewer_result_without_claiming_verification(rig, o
         "inferenceMode": "fast",
     }
     assert data["motionLimits"] == {"max_joint_speed": 0.15}
+    assert "promptImages" not in data and "attachmentFilenames" not in data
     assert "10 mm" in data["task"] and "Never open" in data["task"]
+
+
+async def test_phone_photo_is_captured_once_after_preflight_and_wrist_stays_live(rig):
+    def capture():
+        assert rig.http[-1].url.path == f"/api/cameras/{CAMERA}"
+        assert not rig.start.is_set()
+        return PHONE
+
+    frame = Mock(side_effect=capture)
+    result = await rig.client.pickup(IDENTITY, lambda: None, phone_frame=frame)
+    assert result["outcome"] == "completed" and result["verified"] is False
+    frame.assert_called_once_with()
+    [post] = [r for r in rig.http if r.method == "POST"]
+    payload = json.loads(post.content)
+    assert payload["cameras"] == [CAMERA]
+    assert "attachmentFilenames" not in payload
+    [image] = payload["promptImages"]
+    assert base64.b64decode(image["jpegBase64"], validate=True) == PHONE
+    assert image["jpegBase64"].startswith("/9j/")
+    assert rig.current["request"]["attachmentFilenames"] == [image["filename"]]
+    assert "promptImages" not in rig.current["request"]
+    for phrase in (
+        "static external view",
+        "metric transform",
+        "live wrist view",
+        "fresh joint feedback",
+    ):
+        assert phrase in payload["task"]
+
+
+@pytest.mark.parametrize("frame", [None, b"", b"invalid", b"\xff\xd8\xffbroken"])
+async def test_unavailable_phone_frame_does_not_downgrade_to_wrist_only(rig, frame):
+    with pytest.raises(ArmError, match="fresh phone JPEG"):
+        await rig.client.pickup(IDENTITY, lambda: None, phone_frame=lambda: frame)
+    assert not rig.start.is_set() and rig.stops == 0
+    assert all(r.method == "GET" and "x-model-api-key" not in r.headers for r in rig.http)
+
+
+@pytest.mark.parametrize("failure,stops", [("lost", 1), ("poll", 1), ("other-photo", 0)])
+async def test_phone_history_must_match_before_targeted_stop(rig, failure, stops):
+    rig.failure = failure
+    frame = Mock(return_value=PHONE)
+    with pytest.raises(ArmError):
+        await rig.client.pickup(IDENTITY, lambda: None, phone_frame=frame)
+    frame.assert_called_once_with()
+    assert rig.stops == stops
+    assert sum(r.url.path == "/api/runs" for r in rig.http) == 1
 
 
 async def test_already_configured_viewer_never_receives_key(rig, monkeypatch):

@@ -11,6 +11,7 @@
 <a class="brand" href="#bench"><img src="/mark.svg" alt="" width="36" height="36">LabAgent</a>
 <nav aria-label="LabAgent">
 <a href="#bench" data-icon="camera">Bench</a>
+<a href="#scene" data-icon="cube">3D arm</a>
 <a href="#notebook" data-icon="book">Notebook</a>
 <a href="#setup" data-icon="tune">Setup</a>
 </nav>
@@ -22,17 +23,31 @@
 <section id="bench">
 <div class="title"><div><h1>Pick &amp; pour</h1><p>Vinegar into an open cup of baking soda</p></div>
 <div class="trial"><span id="trialnum">Trial 1</span><button data-icon="plus" id="new">New trial</button></div></div>
-<div class="layout">
-<div>
+<div class="layout" id="benchLayout">
+<div id="cameraPanel">
+<div class="cameraGrid">
 <div class="feed">
 <video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
 <div class="cameraLabel"><span id="camstate" class="dot">Camera off</span><span id="resolution"></span></div>
 <div id="standby"><img src="/bench.svg" alt="Line drawing of the SO-101 above a tube and cup"><button id="openCam" class="white" data-icon="camera">Connect wrist camera</button><small id="camhint">RUA LiveKit · Receive video only</small></div>
 <div class="camrow" id="camrow" hidden><button id="closeCam" data-icon="camera">Camera off</button><button id="observe" data-icon="focus">Save observation</button></div>
 </div>
+<div id="phoneFeed" hidden>
+<div class="feed">
+<canvas id="phoneVideo" aria-label="Live phone camera view" hidden></canvas>
+<div class="cameraLabel"><span id="phoneStatus" class="dot">Phone camera</span></div>
+<p id="phoneWaiting">Waiting for a fresh phone frame</p>
+</div>
+<div id="comparePanel" hidden>
+<button id="compareViews" data-icon="focus" title="Inspect both cameras without moving the arm">Compare views</button>
+<p id="comparison" role="status" hidden></p>
+</div>
+</div>
+</div>
 <div class="voice"><div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-<div><h3 id="route">GPT-Live 1.1 → GPT-6.3 Astra · Fast</h3><p id="voiceStatus">Start voice for direct Astra control.</p></div>
-<button id="voice" class="blue" data-icon="mic">Start voice</button></div>
+<div><h3 id="route">GPT-Live 1.2 → GPT-6.3 Astra · Fast</h3><p id="voiceStatus">Spoken commands, silent feedback.</p></div>
+<button id="voice" class="blue" data-icon="mic">Start silent control</button></div>
+<div id="commandResult" role="status" hidden></div>
 </div>
 <div class="panel side">
 <div class="between"><h2>Run controls</h2><span class="pill" id="phase">Idle</span></div>
@@ -46,6 +61,26 @@
 </div></div>
 </div>
 <div class="panel recent"><div class="between"><h2>Recent activity</h2><a href="#notebook">Open notebook ↗</a></div><div id="events"></div></div>
+</section>
+<section id="scene" hidden>
+<div class="title">
+<div><h1>3D arm</h1><p>Drag to orbit. Scroll or pinch to zoom. Changing the view leaves the physical arm in place.</p></div>
+<a href="#bench" class="button">Back to bench</a>
+</div>
+<div class="sceneLayout">
+<div class="sceneStage">
+<div id="armScene"><p>Loading RUA model…</p></div>
+<span class="dot" id="sceneStatus">Connecting</span>
+</div>
+<aside id="sceneMedia" aria-label="Arm feedback and camera">
+<section class="panel sceneStats">
+<div class="between"><h2 id="sceneName">SO-101</h2><span id="sceneMode" class="pill">Waiting</span></div>
+<p id="sceneInfo">Waiting for joint measurements from RUA.</p>
+<dl><div><dt>Gripper opening</dt><dd id="sceneGrip">—</dd></div>
+<div><dt>Sample age</dt><dd id="sceneAge">—</dd></div></dl>
+</section>
+</aside>
+</div>
 </section>
 <section id="notebook" hidden>
 <div class="title"><div><h1>Lab notebook</h1><p>Record a trial, review observations and compare reactions.</p></div>

@@ -1,22 +1,34 @@
 # RUA web interface
 
-One page for the SO-101 lab arm: **MuJoCo view** (left), **live camera with CV overlays** and
-**measurement panels** (right), **agent prompt** (bottom).
+The SO-101 workspace pairs a **read-only 3D RUA scene** with **live camera overlays**
+and **beaker measurements**. Use the LabAgent link for voice control.
 
-The camera stream is a **laptop or phone camera watching the scene**, not the arm's own camera.
-The arm's camera is mounted on the arm, so it can't see the beaker once it has been grabbed. It is served by one Python process using the
-standard library's HTTP server, with no Flask and no Node.
+Use a laptop or phone camera to keep the beaker visible throughout a supervised pickup attempt.
+The camera and measurements run on the Python web server even if LabAgent is offline.
 
-No camera calibration is needed: the RUA does the picking itself, and this page only watches (tags, tilt, liquid level).
+Viewing the feed requires no calibration. Treat uncalibrated images as qualitative observations. They cannot verify a grip, a delivered volume or a successful transfer.
 
 Missing pieces don't stop it. With no camera, no MuJoCo or no SDK, each pane shows a placeholder
 saying what's missing, and a camera that gets plugged in later is picked up automatically within a few seconds.
 
-## Run it on the RUA computer
+## Windows phone camera with LabAgent in WSL
+
+Start `bash scripts/viewer.sh` and `bash scripts/console.sh` in separate WSL terminals from the project root. In Windows PowerShell, use the same checkout.
+
+```powershell
+Set-Location '\\wsl.localhost\Ubuntu\home\projects\LabAgent'
+py -m pip install opencv-python numpy pyyaml cryptography
+py .\rua_web\server.py --phone
+```
+
+On trusted Wi-Fi, open the printed **PHONE CAMERA** link on the phone and press **Start**. With `--phone` the server automatically forwards raw phone frames to the local LabAgent console. No separate forwarding process is needed. Open [Bench](http://127.0.0.1:8810/?camera=wrist) or **3D arm** to see both cameras. **Compare views** sends fresh wrist and phone images to Astra and records the comparison in the notebook without motion.
+
+Selecting **Start silent control** sends audio and combined camera video to GPT-Live 1.2. Spoken commands can move the arm directly. Read results on screen. A requested pickup uses live wrist video and an available phone reference still in Astra. See [voice control](../docs/live.md).
+
+## Standalone local camera
 
 ### Windows (PowerShell)
-Run it in **Windows PowerShell, not WSL**. WSL can't see the laptop's webcam, and a phone can't reach a server inside
-WSL without extra port forwarding. It can run next to the LabAgent console from WSL, which uses port 8810; this uses 8000.
+Run the phone server in PowerShell for direct webcam and Wi-Fi access. It uses port 8000 alongside the WSL console on port 8810.
 
 ```powershell
 cd LabAgent
@@ -27,9 +39,7 @@ python rua_web\server.py                        # then open http://localhost:800
 ```
 Next time, only the last command is needed (after `rua_web\.venv\Scripts\Activate.ps1`).
 
-- **Phone camera:** run `python rua_web\server.py --phone`. The first time, Windows Firewall asks whether Python may accept
-  connections: allow **Private networks**. If the Wi-Fi is marked *Public*, the phone can't connect. Either set the network
-  to Private (Settings > Network & internet > Wi-Fi > the network > Private), or use a phone hotspot.
+- **Phone camera:** run `python rua_web\server.py --phone`. Use a trusted shared network that allows inbound TCP traffic to this Python process on port 8000.
 - **Laptop camera:** `python rua_web\server.py --list-cams` shows the camera numbers; then use `--cam 1` and so on. If none are found,
   allow camera access for desktop apps (Settings > Privacy & security > Camera) and close Teams, Zoom or the Camera app.
 - **MuJoCo pane fails** (old graphics driver): update the driver, or add `--no-sim`. If `pip install mujoco` fails,
@@ -47,7 +57,26 @@ python rua_web/server.py                      # then open http://localhost:8000
 All commands below are written as `python rua_web/...`. With the venv active they work as they are in PowerShell
 and in macOS/Linux shells (forward slashes are fine on Windows).
 
-That's the only start command. It uses camera 0 of the computer it runs on.
+This uses camera 0 of the computer it runs on.
+
+### Live RUA scene
+
+`bash scripts/viewer.sh` builds the shared browser module automatically. To rebuild it
+separately, use `bash scripts/build-scene.sh` from the repository root. Keep the local RUA viewer
+and the LabAgent console running as described in the [project README](../README.md).
+Then run `python3 rua_web/server.py --phone` to use a phone as the external camera.
+Open the dashboard at [https://localhost:8000](https://localhost:8000) on the computer
+and the private send link printed by the server on the phone.
+
+Drag to orbit and scroll or pinch to zoom. **Reset view** only resets the viewpoint.
+**Scene details** shows measured joint angles. If feedback expires the pose disappears
+and the scene waits for a fresh sample. The phone server reads display data and SO-101
+geometry from LabAgent on loopback port 8810. Its relay accepts only GET requests
+for those resources and keeps the normal access key check.
+
+Phone mode always uses the physical scene. Other modes also use it when the scene bundle
+exists or `--no-sim` is supplied. A standalone installation without the bundle can still
+use the legacy MuJoCo pane for non-phone cameras.
 
 ### Choose the scene camera
 Put it on a stand or tripod looking at the arm, the beaker and the table, ideally from the side at beaker height,
@@ -61,11 +90,9 @@ so the liquid level is visible. Then don't move it.
 | **phone with an IP-camera app** (e.g. "IP Webcam" on Android) | `python rua_web/server.py --cam http://PHONE-IP:8080/video` (use the URL the app shows) |
 
 For `--phone`, the phone and the computer must be on the same Wi-Fi. If the venue Wi-Fi blocks devices from reaching
-each other, put both on a phone hotspot. `--phone` is the same as `--cam browser --host 0.0.0.0 --https`.
-Phones only give a web page the camera over HTTPS, so the server makes a self-signed certificate (with the
-`cryptography` package from requirements.txt, or the `openssl` command), and that's why the warning appears. Once the server is reachable from other devices, it prints an
-**access key** inside the URL. Only links with the key work from other devices; the computer itself needs no key. Anyone
-with the link can drive the arm, so share it only with the team.
+each other, put both on a phone hotspot. The phone server uses HTTPS with a self-signed certificate created
+by the `cryptography` package or OpenSSL. Share only the **PHONE CAMERA** link. It allows camera uploads.
+Keep the separate dashboard key private. The laptop can access the dashboard on localhost.
 
 Other options:
 

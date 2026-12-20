@@ -11,14 +11,78 @@ const fmt = (v, d = 1) => (v === null || v === undefined ? "–" : Number(v).toF
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
 const HINTS = {
-  1: "Run the pick-up (agent prompt below or by hand). Log every try with ✓ / ✗.",
+  1: "Use LabAgent for pickup. Log every try with ✓ / ✗.",
   2: "Pick up and pour into the target container. Log every try.",
   3: "Side view of the beaker: draw the beaker box, then press Initial level before pouring and Final level after. Type the true ml to track accuracy.",
   4: "Tape a black-and-white VERTICALLY striped card behind the beaker (mode switches to stripes). Measure again and compare the accuracy with plain mode.",
 };
 
 // ---------------------------------------------------------------- streams
-$("simImg").src = "/stream/sim.mjpg";
+let scene = null;
+let sceneMode = "";
+let sceneLoading = false;
+let sceneTimer = null;
+let sceneExpiry = null;
+
+function updateScene(data) {
+  clearTimeout(sceneExpiry);
+  const age = data?.age_ms;
+  const live = data?.online === true && Number.isFinite(age) && age >= 0 && age < 750 &&
+    typeof data.arm === "string" && data.arm && Array.isArray(data.jointNames) && data.jointNames.length === 5 &&
+    Array.isArray(data.measuredJoints) && data.measuredJoints.length === 5 &&
+    data.measuredJoints.every(Number.isFinite) && Number.isFinite(data.gripperOpening);
+  sceneMode = live ? data.mode || "online" : "";
+  const label = live ? data.arm + " · " + sceneMode : "Waiting for feedback";
+  if ($("sceneStatus").textContent !== label) $("sceneStatus").textContent = label;
+  $("sceneStatus").classList.toggle("live", live);
+  scene.update(live ? data : null);
+  if (live) sceneExpiry = setTimeout(() => updateScene(null), 750 - age);
+}
+
+async function pollScene() {
+  const started = performance.now();
+  const current = scene;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1000);
+  let data = null;
+  try {
+    const response = await fetch("/api/scene", { cache: "no-store", signal: controller.signal });
+    if (response.ok) data = await response.json();
+  } catch {
+    // Never leave the previous pose on screen when live telemetry disappears.
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (!current || scene !== current) return;
+  if (Number.isFinite(data?.age_ms)) data.age_ms += performance.now() - started;
+  updateScene(data);
+  sceneTimer = setTimeout(pollScene, sceneMode ? 200 : 1000);
+}
+
+async function startScene() {
+  if (scene || sceneLoading) return;
+  sceneLoading = true;
+  try {
+    const { mount } = await import("/scene-assets/scene.js");
+    scene = mount($("sceneHost"));
+    pollScene();
+  } catch {
+    $("sceneStatus").textContent = "Viewer unavailable";
+    $("sceneHost").textContent = "Build the RUA scene on the LabAgent computer and reload this page.";
+  }
+}
+
+window.addEventListener("pagehide", () => {
+  clearTimeout(sceneTimer);
+  clearTimeout(sceneExpiry);
+  scene?.destroy();
+  scene = null;
+  sceneLoading = false;
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && S?.live_scene) startScene();
+});
+
 function setCam(name) {
   if (camName === name) return;
   camName = name;
@@ -30,6 +94,8 @@ function chip(text, cls) { return `<span class="chip ${cls}">${esc(text)}</span>
 
 function render(s) {
   S = s;
+  document.querySelector("footer").hidden = s.live_scene && !s.agent.running;
+  $("labLink").hidden = !s.live_scene || !["127.0.0.1", "localhost"].includes(location.hostname);
   const cams = Object.keys(s.cams);
   if (!camName) setCam(s.level_cam);
   $("camTabs").innerHTML = cams.length > 1
@@ -44,17 +110,23 @@ function render(s) {
       cam.message + " · retrying every few seconds. Other camera: --cam N (python3 rua_web/server.py --list-cams), phone: --phone.");
   }
   $("camLabel").textContent = cam.label + (cam.size ? ` · ${cam.size.join("×")}` : "");
-  showPh("simPh", s.sim.status !== "ok", s.sim.status === "starting" ? "Starting MuJoCo…" : "Simulation not running", s.sim.message);
-  $("simInfo").textContent = s.sim.status === "ok"
-    ? (s.sim.mirroring ? "mirroring the real arm" : "not mirroring the arm yet: TODO(SDK) get_joint_positions") : "";
+  $("scenePane").hidden = !s.live_scene;
+  $("simPane").hidden = s.live_scene;
+  if (s.live_scene) {
+    startScene();
+  } else {
+    if (!$("simImg").hasAttribute("src")) $("simImg").src = "/stream/sim.mjpg";
+    showPh("simPh", s.sim.status !== "ok", s.sim.status === "starting" ? "Starting MuJoCo…" : "Simulation not running", s.sim.message);
+    $("simInfo").textContent = s.sim.status === "ok"
+      ? (s.sim.mirroring ? "mirroring the real arm" : "not mirroring the arm") : "";
+  }
 
   // chips
-  const sdkOk = s.sim.mirroring || s.agent.connected === true;
   $("chips").innerHTML = [
     chip(`${cam.label} ${cam.status === "ok" ? cam.fps + " fps" : cam.status === "waiting" ? "waiting" : "off"}`,
       cam.status === "ok" ? "ok" : cam.status === "waiting" ? "warn" : "err"),
-    chip(`sim ${s.sim.status}`, s.sim.status === "ok" ? "ok" : "warn"),
-    chip(sdkOk ? "SDK connected" : "SDK: stubs (TODO)", sdkOk ? "ok" : "warn"),
+    s.live_scene ? "" : chip("sim " + s.sim.status, s.sim.status === "ok" ? "ok" : "warn"),
+    s.live_scene ? "" : chip(s.agent.connected ? "Agent connected" : "Agent offline", s.agent.connected ? "ok" : "warn"),
   ].join("");
 
   // overlays + mode
@@ -106,12 +178,12 @@ function render(s) {
 
   // system status
   const sdkLines = [
-    ["joints", s.sim.mirroring ? "ok" : s.sim.joint_msg || "–"],
-    ["agent", s.agent.connected === null ? "not tried yet" : s.agent.connected ? "ok" : "TODO(SDK) run_agent"],
+    ["joints", s.live_scene ? sceneMode || "Waiting for feedback" : s.sim.mirroring ? "ok" : s.sim.joint_msg || "–"],
+    ["agent", s.live_scene ? "Use the LabAgent console on the laptop" : s.agent.connected ? "Connected" : "Offline"],
   ];
   $("sysList").innerHTML =
     Object.entries(s.cams).map(([k, c]) => `<div><b>camera ${k}</b>${esc(c.status)} ${c.size ? c.size.join("×") : ""} ${esc(c.message)}</div>`).join("") +
-    `<div><b>simulation</b>${esc(s.sim.status)} ${esc(s.sim.message)}</div>` +
+    (s.live_scene ? "" : `<div><b>simulation</b>${esc(s.sim.status)} ${esc(s.sim.message)}</div>`) +
     sdkLines.map(([k, v]) => `<div><b>SDK ${k}</b>${esc(v)}</div>`).join("") +
     (s.stop_msg ? `<div><b>stop</b>${esc(s.stop_msg)}</div>` : "");
 

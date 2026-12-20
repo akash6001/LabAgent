@@ -4,17 +4,20 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from labagent import telemetry
-from labagent.arm import _clock_scope, _StaleFeedback, check_state
+from labagent.arm import ArmError, _clock_scope, _feedback, _StaleFeedback, check_state
 from labagent.telemetry import Telemetry
 
 
 def frame(mode="holding", age_ms=10, fault=None):
     return SimpleNamespace(
         arm="one",
+        controller="ik",
+        base_pose=None,
         mode=mode,
         active_command=None,
         fault=fault,
@@ -43,7 +46,12 @@ class Stream:
     async def connect(self):
         self.connections += 1
         try:
-            yield self, self, {"arm": "one", "robot": "assigned"}, False
+            client = SimpleNamespace(
+                state=AsyncMock(return_value=SimpleNamespace(joint_names=["a", "b", "c", "d", "e"])),
+                change_stamp=self.change_stamp,
+                wait_for_change=self.wait_for_change,
+            )
+            yield client, self, {"arm": "one", "robot": "assigned"}, False
         finally:
             self.closed += 1
 
@@ -93,6 +101,45 @@ async def test_subscription_is_cached_and_reads_only_on_events(listening):
     assert service.snapshot()["mode"] == "disabled"
     assert service.snapshot()["online"]
     assert stream.connections == 1 and stream.reads == 2
+
+
+async def test_scene_only_displays_current_measured_joints(listening):
+    service, stream = listening
+    data = service.scene()
+    assert data["jointNames"] == list("abcde")
+    assert data["measuredJoints"] == [0.0] * 5 and data["gripperOpening"] == 0.32
+    assert "robot" not in data and stream.reads == 1
+    await stream.publish(frame(age_ms=950))
+    data = service.scene()
+    assert not data["online"] and not data["measuredJoints"] and data["gripperOpening"] is None
+
+
+async def test_expired_local_sample_can_use_same_assignment_only_while_monitoring(listening):
+    _, stream = listening
+    old = frame("moving", 900)
+    arm = SimpleNamespace(state=AsyncMock(return_value=old))
+    with _clock_scope({"arm": "one", "robot": "different"}), pytest.raises(_StaleFeedback):
+        await _feedback(arm, monitoring=True)
+    with _clock_scope({"arm": "one", "robot": "assigned"}):
+        assert await _feedback(arm, monitoring=True) is stream.sample
+        with pytest.raises(_StaleFeedback):
+            await _feedback(arm)
+        for field, wrong in (("revision", 9), ("arm", "other"), ("controller", "changed")):
+            original = getattr(old, field)
+            setattr(old, field, wrong)
+            with pytest.raises(_StaleFeedback):
+                await _feedback(arm, monitoring=True)
+            setattr(old, field, original)
+        old.fault = "overload"
+        with pytest.raises(ArmError, match="reports a fault"):
+            await _feedback(arm, monitoring=True)
+        old.fault = None
+        await stream.publish(frame(age_ms=800))
+        with pytest.raises(_StaleFeedback):
+            await _feedback(arm, monitoring=True)
+        await stream.publish(frame(mode="faulted", fault="power"))
+        with pytest.raises(ArmError, match="reports a fault"):
+            await _feedback(arm, monitoring=True)
 
 
 async def test_transient_feedback_loss_keeps_stream_and_recovers(listening):
@@ -196,6 +243,22 @@ async def test_clock_correction_is_shared_with_exact_assignment_only(listening, 
         check_state(frame(age_ms=-310))
     advance(741)
     assert service.snapshot()["age_ms"] == 751 and service.snapshot()["status"] == "stale"
+
+
+async def test_calibrated_clock_near_maximum_rejects_jumps_and_old_frames(listening, advance):
+    service, stream = listening
+    for lead in (394, 396, 395, 399, 397):
+        advance()
+        await stream.publish(frame(age_ms=-lead))
+    assert service.snapshot()["clock_offset_ms"] == 397
+    with _clock_scope({"arm": "one", "robot": "assigned"}):
+        check_state(frame(age_ms=-409))
+        with pytest.raises(_StaleFeedback, match="future"):
+            check_state(frame(age_ms=-458))
+        with pytest.raises(_StaleFeedback, match="Stale"):
+            check_state(frame(age_ms=354))
+    with pytest.raises(_StaleFeedback, match="future"):
+        check_state(frame(age_ms=-409))
 
 
 async def test_clock_rejects_duplicates_outliers_and_unstable_samples(listening, advance):

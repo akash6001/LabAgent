@@ -1,6 +1,7 @@
 """In-process HTTP coverage. Skip the application lifespan so no device probe runs."""
 
 import io
+import time
 import zipfile
 from unittest.mock import AsyncMock
 
@@ -10,10 +11,11 @@ import numpy as np
 import pytest
 
 from labagent import app
-from labagent.bench import Bench
+from labagent.bench import FRESH_SECONDS, PAIR_SECONDS, PHONE_SECONDS, Bench
 
 LOCAL = {"x-labagent": "1"}
 FRAME = cv2.imencode(".jpg", np.full((100, 120), 150, np.uint8))[1].tobytes()
+PHONE = cv2.imencode(".jpg", np.full((90, 160), 55, np.uint8))[1].tobytes()
 
 
 @pytest.fixture
@@ -91,6 +93,74 @@ async def test_frame_switch_preserves_inflight_or_calibrated_usb_input(client, b
     assert bench.input == "usb" and bench.frame == FRAME
 
 
+async def test_phone_ingestion_has_independent_frames_sequence_and_expiry(client, bench):
+    path = "/api/phone-frame"
+    assert (await client.get(path)).status_code == 409
+    assert (await client.post(path, content=PHONE)).status_code == 403
+    assert (await client.get("/api/state")).json()["phone"] == {
+        "online": False,
+        "seq": 0,
+        "age_ms": None,
+    }
+    await client.post("/api/frame", headers=LOCAL | {"x-camera-source": "wrist"}, content=FRAME)
+    wrist_stamp = bench.sighted
+    upload = await client.post(path, headers=LOCAL, content=PHONE)
+    assert upload.status_code == 200 and upload.json()["online"] and upload.json()["seq"] == 1
+    for bad in (
+        b"not a JPEG",
+        b"\xff\xd8\xffbroken\xff\xd9",
+        PHONE[:-2],
+        b"\xff\xd8\xff" + b"x" * 2_097_152 + b"\xff\xd9",
+    ):
+        assert (await client.post(path, headers=LOCAL, content=bad)).status_code == 409
+    response = await client.get(path)
+    assert response.content == PHONE and response.headers["content-type"] == "image/jpeg"
+    assert response.headers["x-phone-seq"] == "1"
+    assert 0 <= int(response.headers["x-phone-age-ms"]) < PHONE_SECONDS * 1000
+    assert response.headers["cache-control"] == "no-store"
+    assert bench.sighted == wrist_stamp and bench.input == "wrist"
+    assert (await client.get("/api/snapshot")).content == FRAME
+    bench.phone_time -= PHONE_SECONDS
+    assert (await client.get(path)).status_code == 409
+    assert not (await client.get("/api/state")).json()["phone"]["online"]
+    assert (await client.post(path, headers=LOCAL, content=PHONE)).json()["seq"] == 2
+
+
+async def test_compare_views_requires_a_fresh_wrist_phone_pair(client, bench, monkeypatch):
+    describe = AsyncMock(return_value="Both images show the cylinder.")
+    monkeypatch.setattr("labagent.bench.describe", describe)
+    original = bench.book.entries()
+
+    async def compare():
+        return await client.post("/api/command", headers=LOCAL, json={"action": "compare_views"})
+
+    await client.post("/api/frame", headers=LOCAL, content=FRAME)
+    await client.post("/api/phone-frame", headers=LOCAL, content=PHONE)
+    assert (await compare()).status_code == 409  # USB does not substitute for the wrist.
+    await client.post("/api/frame", headers=LOCAL | {"x-camera-source": "wrist"}, content=FRAME)
+    for wrist_age, phone_age in (
+        (PAIR_SECONDS + 0.05, 0),
+        (0, PAIR_SECONDS + 0.05),
+        (PHONE_SECONDS - 0.1, PHONE_SECONDS + 0.05),
+        (FRESH_SECONDS + 0.05, PHONE_SECONDS - 0.1),
+    ):
+        now = time.monotonic()
+        bench.sighted, bench.phone_time = now - wrist_age, now - phone_age
+        assert (await compare()).status_code == 409
+    describe.assert_not_awaited()
+    assert bench.book.entries() == original
+
+    bench.sighted = bench.phone_time = time.monotonic()
+    response = await compare()
+    assert response.status_code == 200
+    assert response.json()["views"] == ["wrist", "phone"] and response.json()["verified"] is False
+    describe.assert_awaited_once_with(FRAME, phone=PHONE)
+    vision, reference = (await client.get("/api/notebook")).json()["entries"][:2]
+    assert vision["kind"] == "vision" and reference["kind"] == "reference"
+    assert (await client.get(f"/api/evidence/{vision['image']}")).content == FRAME
+    assert (await client.get(f"/api/evidence/{reference['image']}")).content == PHONE
+
+
 async def test_notebook_and_evidence_download(client):
     await client.post("/api/frame", headers=LOCAL, content=FRAME)
     await client.post("/api/command", headers=LOCAL, json={"action": "observe"})
@@ -161,7 +231,7 @@ async def test_old_console_must_refresh_before_direct_voice(client, bench):
     old = await client.post("/api/live", headers=LOCAL, content="sdp-offer")
     assert old.status_code == 409 and "Refresh" in old.json()["detail"]
     bench.live.connect.assert_not_awaited()
-    headers = LOCAL | {"x-labagent-voice": "astra-v2"}
+    headers = LOCAL | {"x-labagent-voice": "astra-v3"}
     new = await client.post("/api/live", headers=headers, content="sdp-offer")
     assert new.text == "sdp-answer"
     bench.live.connect.assert_awaited_once_with("sdp-offer")

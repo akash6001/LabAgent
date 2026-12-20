@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from labagent.arm import ArmError
-from labagent.bench import Bench
+from labagent.bench import PAIR_SECONDS, PHONE_SECONDS, Bench
+
+LIFT = {"start_z_mm": 101.125, "end_z_mm": 120.75, "rise_mm": 19.625, "run_id": "lift-42"}
 
 
 @pytest.fixture
@@ -17,7 +19,7 @@ def rig(tmp_path):
     b = Bench(tmp_path)
     b.frame = b"test"
     b.sighted = time.monotonic()
-    b.live = SimpleNamespace(connected=True, notify=AsyncMock())
+    b.live = SimpleNamespace(connected=True, configured=True, notify=AsyncMock())
     b.native.prepare = AsyncMock(
         side_effect=lambda name, args: {"name": name, "args": args, "summary": "verified preview"}
     )
@@ -37,10 +39,19 @@ async def test_direct_request_uses_checked_plan_with_no_console_step(rig, name):
     assert not rig.approving and rig.source is None and not rig.approved_until
 
 
+async def test_translation_submits_only_the_prepared_native_job(rig):
+    plan = {"summary": "2 mm up", "args": {"purpose": "2 mm up", "steps": [{"goal": {}}]}}
+    rig.native.prepare_translation = AsyncMock(return_value=plan)
+    assert await rig.voice("move_relative", {"axis": 2, "delta_mm": 2}) == {"verified": True}
+    rig.native.prepare_translation.assert_awaited_once_with(axis=2, delta_mm=2)
+    rig.native.prepare.assert_not_awaited()
+    rig.native.execute.assert_awaited_once_with("run_job", plan["args"], plan, rig.guard)
+
+
 @pytest.mark.parametrize("name", ["lift", "pour"])
 async def test_voice_shortcuts_check_readiness_and_run_directly(rig, name):
     rig.arm.probe = AsyncMock(return_value={"lift_ready": True, "ready": True})
-    rig.arm.lift = AsyncMock()
+    rig.arm.lift = AsyncMock(return_value=LIFT)
     rig.arm.pour = AsyncMock()
     assert "error" not in await rig.voice(name, {})
     assert "error" in await rig.voice("run_job", {})
@@ -49,6 +60,63 @@ async def test_voice_shortcuts_check_readiness_and_run_directly(rig, name):
     getattr(rig.arm, name).assert_awaited_once()
     assert not rig.approved_until
     rig.native.execute.assert_not_awaited()
+
+
+async def test_lift_acknowledges_before_completion_then_reports_measured_rise(rig):
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    rig.arm.probe = AsyncMock(return_value={"lift_ready": True})
+
+    async def lift(progress, *, guard):
+        guard()
+        entered.set()
+        await release.wait()
+        await progress("raised")
+        return LIFT
+
+    rig.arm.lift = lift
+    ack = await asyncio.wait_for(rig.voice("lift", {}), timeout=1)
+    assert ack == {"message": "Checking the lift.", "pending": True}
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    assert rig.busy and rig.status()["last_lift"] is None
+    rig.live.notify.assert_not_called()
+    assert rig.book.entries()[0]["kind"] == "start"
+    release.set()
+    assert await rig.motion == LIFT
+    rig.live.notify.assert_not_called()
+    assert rig.status()["last_lift"] == LIFT
+    assert (await rig.voice("status", {}))["last_lift"] == LIFT
+    entry = rig.book.entries()[0]
+    assert entry["kind"] == "complete" and entry["details"] == LIFT
+    report = rig.book.get_report(rig.book.report())
+    for part in ("19.625 mm", "101.125 mm", "120.75 mm", "lift-42"):
+        assert part in report
+    rig.book.new()
+    assert rig.status()["last_lift"] is None
+
+
+@pytest.mark.parametrize("bad", [None, {}, LIFT | {"rise_mm": float("nan")}, LIFT | {"rise_mm": 20}])
+async def test_lift_does_not_report_missing_or_inconsistent_measurements(rig, bad):
+    rig.arm.probe = AsyncMock(return_value={"lift_ready": True})
+    rig.arm.lift = AsyncMock(return_value=bad)
+    assert (await rig.voice("lift", {}))["pending"]
+    await rig.motion
+    assert rig.latched and rig.status()["last_lift"] is None
+    assert rig.book.entries()[0]["kind"] == "fault"
+    assert not any(e["kind"] == "complete" for e in rig.book.entries())
+    assert "unconfirmed" in rig.book.get_report(rig.book.report())
+
+
+async def test_lift_fault_preserves_measured_values_without_spoken_success(rig):
+    rig.arm.probe = AsyncMock(return_value={"lift_ready": True})
+    reason = "Lift unconfirmed. Start Z 101.125 mm. End Z 101.125 mm."
+    rig.arm.lift = AsyncMock(side_effect=ArmError(reason))
+    assert (await rig.voice("lift", {}))["pending"]
+    await rig.motion
+    rig.live.notify.assert_not_called()
+    assert rig.latched and rig.status()["last_lift"] is None
+    assert reason in rig.book.get_report(rig.book.report())
+    rig.arm.lift.assert_awaited_once()
 
 
 @pytest.mark.parametrize("name", ["run_job", "rehome", "lift", "pour"])
@@ -122,7 +190,36 @@ async def test_camera_observation_is_logged_as_unverified_and_never_moves(rig, m
     rig.native.execute.assert_not_called()
 
 
-async def test_cylinder_pickup_routes_to_viewer_only_with_wrist_and_open_jaws(rig, monkeypatch):
+async def test_voice_inspection_uses_only_a_paired_phone_and_keeps_original_evidence(rig, monkeypatch):
+    rig.input = "wrist"
+    rig._phone, rig.phone_time = b"phone", rig.sighted
+    original = rig.book.trial
+
+    async def describe(wrist, *, phone):
+        assert wrist == b"test" and phone == b"phone"
+        rig.frame, rig._phone = b"new wrist", b"new phone"
+        rig.book.new()
+        return "Both cameras show the cylinder."
+
+    monkeypatch.setattr("labagent.bench.describe", describe)
+    result = await rig.voice("inspect_camera", {})
+    assert result["views"] == ["wrist", "phone"] and result["verified"] is False
+    vision, reference = rig.book.entries(original, limit=2)
+    assert vision["details"]["views"] == result["views"]
+    assert (rig.book.media / vision["image"]).read_bytes() == b"test"
+    assert (rig.book.media / reference["image"]).read_bytes() == b"phone"
+    assert not any(entry["image"] for entry in rig.book.entries())
+
+    rig.phone_time = rig.sighted - PAIR_SECONDS - 0.05
+    single = AsyncMock(return_value="Only the wrist view is available.")
+    monkeypatch.setattr("labagent.bench.describe", single)
+    assert (await rig.voice("inspect_camera", {}))["views"] == ["wrist"]
+    single.assert_awaited_once_with(b"new wrist")
+    rig.native.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("phone", ["absent", "connected", "expired"])
+async def test_cylinder_pickup_routes_to_viewer_only_with_wrist_and_open_jaws(rig, monkeypatch, phone):
     state = SimpleNamespace(mode="holding", active_command=None, gripper_opening=0.11)
     identity = {"arm": "assigned"}
 
@@ -132,6 +229,10 @@ async def test_cylinder_pickup_routes_to_viewer_only_with_wrist_and_open_jaws(ri
 
     monkeypatch.setattr("labagent.bench.connection", connect)
     monkeypatch.setattr("labagent.bench._stationary", AsyncMock(return_value=state))
+    if phone != "absent":
+        rig._phone, rig.phone_time = b"phone", rig.sighted
+        if phone == "expired":
+            rig.phone_time -= PHONE_SECONDS
     rig.viewer.pickup = AsyncMock(
         return_value={
             "outcome": "completed",
@@ -146,7 +247,16 @@ async def test_cylinder_pickup_routes_to_viewer_only_with_wrist_and_open_jaws(ri
     rig.viewer.pickup.assert_not_awaited()
     state.gripper_opening = 1.0
     assert (await rig.voice("pick_cylinder", {}))["verified"] is False
-    rig.viewer.pickup.assert_awaited_once_with(identity, rig.guard)
+    if phone == "connected":
+        rig.viewer.pickup.assert_awaited_once_with(identity, rig.guard, phone_frame=rig.paired_phone)
+        callback = rig.viewer.pickup.await_args.kwargs["phone_frame"]
+        assert callback() == b"phone"
+        rig._phone = b"latest phone"
+        assert callback() == b"latest phone"
+        rig.phone_time -= PAIR_SECONDS + 0.05
+        assert callback() is None
+    else:
+        rig.viewer.pickup.assert_awaited_once_with(identity, rig.guard)
     assert rig.book.entries()[0]["kind"] == "viewer_result"
     assert not rig.book.needs_inspection()
     rig.native.execute.assert_not_called()

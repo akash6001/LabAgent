@@ -10,11 +10,19 @@
 <header>
   <span class="brand">RUA <small>SO-101 lab arm</small></span>
   <span id="chips"></span>
+  <a id="labLink" hidden href="http://127.0.0.1:8810/?camera=wrist#scene" rel="noreferrer">Open both cameras in LabAgent ↗</a>
 </header>
 
 <main>
-  <!-- LEFT: MuJoCo -->
-  <section id="simPane" class="pane">
+  <section id="scenePane" class="pane" aria-labelledby="sceneTitle">
+    <div class="paneHead">
+      <h2 id="sceneTitle">Robot scene</h2>
+      <span class="muted small">Read only</span>
+      <span id="sceneStatus" role="status">Waiting for feedback</span>
+    </div>
+    <div id="sceneHost"><p class="muted">Loading the RUA viewer…</p></div>
+  </section>
+  <section id="simPane" class="pane" hidden>
     <div class="paneHead"><h2>Simulation</h2><span id="simInfo" class="muted"></span></div>
     <div class="viewport" id="simView">
       <img id="simImg" alt="MuJoCo view" draggable="false">

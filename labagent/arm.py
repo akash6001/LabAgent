@@ -28,6 +28,10 @@ class _StaleFeedback(ArmError):
     """Eligible for a bounded read-only check only at a stationary boundary."""
 
 
+class _ExpiredSample(_StaleFeedback):
+    """A timestamped cached reading is too old. No controller fault was reported."""
+
+
 POSES = ("home", "approach", "grasp", "lift", "above", "tilt")
 DEFAULT_PATH = Path(".labagent/arm.json")
 TOLERANCE = 0.065  # rad, a tracking guard, not a claim about tool accuracy
@@ -48,6 +52,7 @@ class _FeedbackClock:
 
     def __init__(self):
         self.offset_ns = 0
+        self.latest = None
         self._window = deque(maxlen=9)
         self._reference = None
 
@@ -115,6 +120,8 @@ def _clock_scope(identity, *, monitor=False):
         yield clock
     finally:
         _current_clock.reset(token)
+        if monitor:
+            clock.latest = None
         if monitor and _monitors.get(key) is clock:
             del _monitors[key]
 
@@ -219,10 +226,14 @@ async def connection():
             raise ArmError("Set RUA_API_URL to the HTTPS API origin and RUA_ROBOT to the assigned ID.")
         async with RuaClient(server=server, robot=robot, bearer_token=await _token(server)) as client:
             async with asyncio.timeout(10):
-                entry = next((item for item in await client.list_robots() if item.id == robot), None)
+                # Inventory and the selected robot's state stream are independent reads.
+                async with asyncio.TaskGroup() as reads:
+                    inventory = reads.create_task(client.list_robots())
+                    role = reads.create_task(client.resolve_arm_name(os.getenv("RUA_ARM") or None))
+                entry = next((item for item in inventory.result() if item.id == robot), None)
                 if entry is None:
                     raise ArmError("Assigned RUA robot ID not found. Check rua arms robots.")
-                name = await client.resolve_arm_name(os.getenv("RUA_ARM") or None)
+                name = role.result()
                 arm = client.arm(name)
                 # Cloud names identify physical hardware. State and jobs address the role.
                 device = next((a for a in entry.arms if a.role == name), None)
@@ -266,14 +277,20 @@ def check_state(state, *, clock=None):
     clock = clock or _current_clock.get()
     offset = clock.offset_ns if clock else 0
     lead = int(stamp.root) - time.time_ns() if stamp else 0
-    if not stamp or offset - lead > 750 * _MS:
-        raise _StaleFeedback("Stale arm feedback. Check the connection and system clock.")
-    if lead > 250 * _MS and (lead > _MAX_LEAD or lead - offset > _LEAD_SPREAD):
+    if not stamp:
+        raise _StaleFeedback("Stale arm feedback. RUA supplied no sample timestamp.")
+    # The absolute cap bounds the *learned offset*. Apply the same jitter
+    # tolerance at its upper edge as everywhere else on a calibrated stream.
+    # With no matching calibration the original 250 ms bound still applies.
+    if lead > 250 * _MS and (offset > _MAX_LEAD or lead - offset > _LEAD_SPREAD):
         raise _StaleFeedback("Arm feedback timestamp is in the future. Check the system clock.")
     if len(state.measured_joints) != 5 or not all(map(math.isfinite, state.measured_joints)):
         raise ArmError("Expected five live SO-101 joint measurements.")
     if state.gripper_opening is None or not math.isfinite(state.gripper_opening):
         raise ArmError("Gripper feedback missing.")
+    if offset - lead > 750 * _MS:
+        age = (offset - lead) / _MS
+        raise _ExpiredSample(f"Stale arm feedback. Latest checked sample was {age:.0f} ms old.")
 
 
 def _held(state, profile):
@@ -313,7 +330,16 @@ def _matches(profile, identity):
 
 
 async def _stationary(
-    arm, *, revision=None, verify=None, guard=None, after_gap=False, previous=None, tilted=False
+    arm,
+    *,
+    revision=None,
+    verify=None,
+    guard=None,
+    after_gap=False,
+    previous=None,
+    tilted=False,
+    newer_than=None,
+    completed_id=None,
 ):
     """Recover only a read between jobs. Never used to wait out an active motion fault."""
     first = None
@@ -339,6 +365,22 @@ async def _stationary(
                     after_gap = True
                     first = None
                 else:
+                    if newer_than is not None and int(state.sampled_unix_nano.root) <= newer_than:
+                        await asyncio.sleep(0.03)
+                        continue
+                    if completed_id is not None:
+                        # Job results and state arrive over separate transports. The controller's
+                        # completion clock need not match the server's sample receipt clock.
+                        if state.active_command and state.active_command.command_id != completed_id:
+                            raise ArmError("Another command is active after the lift.")
+                        if (
+                            state.mode == "moving"
+                            or state.active_command
+                            or getattr(state.last_command, "command_id", None) != completed_id
+                        ):
+                            first = None
+                            await asyncio.sleep(0.03)
+                            continue
                     # The SDK's 10 Hz cache may still contain the pre-completion frame.
                     if (
                         previous is not None
@@ -369,6 +411,8 @@ async def _stationary(
                         return state
                 await asyncio.sleep(0.05)
     except TimeoutError as exc:
+        if completed_id is not None:
+            raise ArmError("No fresh hold confirmed after the lift. Inspect the arm.") from exc
         raise ArmError("Stale feedback persisted. Check the arm and RUA controller connection.") from exc
 
 
@@ -402,14 +446,32 @@ def _check_result(result, label, run_id):
         raise ArmError(f"{prefix} Missing the expected single-step record. Check the arm.")
 
 
-async def _feedback(arm):
+async def _feedback(arm, *, monitoring=False):
     # A blocked stream must not leave us waiting through an entire job timeout.
     try:
         async with asyncio.timeout(1):
             state = await arm.state()
     except TimeoutError as exc:
         raise ArmError("No current feedback. Inspect the arm at the bench.") from exc
-    check_state(state)
+    try:
+        check_state(state)
+    except _ExpiredSample:
+        # Only for an already submitted job. Never use this for admission, a
+        # controller fault, a missing timestamp, or after a change of assignment.
+        clock = _current_clock.get()
+        newer = clock.latest if monitoring and clock else None
+        if (
+            newer is None
+            or state.mode not in {"holding", "moving"}
+            or state.arm != newer.arm
+            or state.revision != newer.revision
+            or state.controller != newer.controller
+            or not newer.sampled_unix_nano
+            or int(newer.sampled_unix_nano.root) <= int(state.sampled_unix_nano.root)
+        ):
+            raise
+        check_state(newer)
+        state = newer
     if state.mode not in {"holding", "moving"}:
         raise ArmError("Arm no longer enabled. Inspect the arm at the bench.")
     return state
@@ -513,6 +575,8 @@ class Arm:
         self.path = Path(path)
         self._busy = False
         self._active = None
+        self._submission = None
+        self._waiter = None
         self._interrupted = asyncio.Event()
         self._lift_check = None
 
@@ -577,10 +641,13 @@ class Arm:
                         await asyncio.sleep(0.03)
                         state = await arm.state()
                         check_state(state)
+                        if not first.sampled_unix_nano:
+                            first = state
+                            continue
                         if (
                             state.mode == "holding"
                             and not state.active_command
-                            and state.sampled_unix_nano != first.sampled_unix_nano
+                            and int(state.sampled_unix_nano.root) > int(first.sampled_unix_nano.root)
                         ):
                             break
             except Exception as exc:
@@ -592,20 +659,41 @@ class Arm:
         try:
             yield
         except BaseException as original:
-            # A disconnected client does not cancel an accepted RUA job.
-            try:
-                await asyncio.shield(self.stop())
-            except ArmError as stop_error:
+            # Brake immediately. A late admission may still need its own cancellation.
+            brake, cancel = await asyncio.shield(
+                asyncio.gather(self.stop(), self._cancel_submission(), return_exceptions=True)
+            )
+            if isinstance(brake, ArmError):
                 if isinstance(original, ArmError):
-                    raise ArmError(f"{stop_error} {original}") from original
-                raise
+                    raise type(original)(f"{brake} {original}") from original
+                raise brake
+            if isinstance(cancel, BaseException) and isinstance(original, ArmError):
+                raise type(original)(
+                    f"{original} Job cancellation unconfirmed. Check RUA history."
+                ) from original
             raise
         finally:
             self._active = None
+            self._submission = None
+            self._waiter = None
+
+    async def _cancel_submission(self):
+        async with asyncio.timeout(3):
+            if self._waiter:
+                self._waiter.cancel()
+            try:
+                if self._submission is not None:
+                    run = await self._submission
+                    cancel = getattr(run, "cancel", None)
+                    if callable(cancel):
+                        await cancel()
+            finally:
+                if self._waiter:
+                    await asyncio.gather(self._waiter, return_exceptions=True)
 
     async def lift(
         self, progress: Callable[[str], Awaitable[None]], *, guard: Callable[[], None]
-    ) -> None:
+    ) -> dict:
         """One supervised +20 mm tool target. The operator must confirm an empty jaw."""
         if self._busy or not self._lift_check:
             raise ArmError("Refresh the RUA lift check and confirm an empty gripper before lifting.")
@@ -613,29 +701,47 @@ class Arm:
         self._lift_check = None
         self._busy = True
         self._interrupted.clear()
-        try:
+        start = final = run_id = None
+
+        def check():
             self._check_stop(guard)
+
+        async def preflight(arm, reference, *, joined=False):
+            return await _stationary(
+                arm,
+                revision=reference.revision,
+                verify=lambda state: _unchanged(reference, state),
+                guard=check,
+                newer_than=int(reference.sampled_unix_nano.root),
+                after_gap=joined,
+            )
+
+        try:
+            check()
             async with connection() as (client, arm, identity, control):
                 if not control or binding != identity:
                     raise ArmError("RUA hardware or control access changed. No motion sent.")
-                start = await _feedback(arm)
-                _unchanged(checked, start)
-                self._check_stop(guard)
+                start = await preflight(arm, checked)
+                check()
                 move = await _preview_lift(arm, start)
-                self._check_stop(guard)
+                check()
                 async with asyncio.timeout(20), client.session(client="LabAgent", record=True):
-                    before = await _feedback(arm)
-                    _unchanged(start, before)
-                    self._check_stop(guard)
+                    start = await preflight(arm, start, joined=True)
+                    check()
                     async with self._operating(arm):
-                        await self._step(
-                            arm, move, "lift 20 mm", before, guard, lambda s: _lift_envelope(s, start)
+                        run_id, result = await self._step(
+                            arm, move, "lift 20 mm", start, guard, lambda s: _lift_envelope(s, start)
                         )
+                        actions = result.steps[0]
+                        if len(actions) != 1 or not getattr(actions[0].record, "command_id", None):
+                            raise ArmError("Missing a unique RUA command identifier for the lift.")
                         final = await _stationary(
                             arm,
-                            revision=before.revision,
-                            previous=before,
-                            guard=lambda: self._check_stop(guard),
+                            revision=start.revision,
+                            newer_than=int(start.sampled_unix_nano.root),
+                            completed_id=actions[0].record.command_id,
+                            after_gap=True,
+                            guard=check,
                             verify=_lift_start,
                         )
                         _lift_envelope(final, start)
@@ -645,8 +751,25 @@ class Arm:
                             or _distance(final.measured_joints, move.goal.joints) > TOLERANCE
                         ):
                             raise ArmError("Cannot confirm the requested 20 mm rise. Check the arm.")
-                        self._check_stop(guard)
+                        check()
                         await progress("raised")
+                        return {
+                            "start_z_mm": round(z * 1000, 3),
+                            "end_z_mm": round(final.tool.position[2] * 1000, 3),
+                            "rise_mm": round((final.tool.position[2] - z) * 1000, 3),
+                            "run_id": run_id,
+                        }
+        except ArmError as exc:
+            details = []
+            if start is not None:
+                details.append(f"Start Z {start.tool.position[2] * 1000:.3f} mm.")
+            if final is not None:
+                details.append(f"End Z {final.tool.position[2] * 1000:.3f} mm.")
+            if run_id:
+                details.append(f"Inspect RUA run {run_id}.")
+            if not details:
+                raise
+            raise type(exc)(f"{exc} {' '.join(details)}") from exc
         finally:
             self._busy = False
 
@@ -733,26 +856,41 @@ class Arm:
             self._busy = False
 
     async def _step(self, arm, step, label, before, guard, monitor):
-        self._check_stop(guard)
-        async with asyncio.timeout(30):
-            run = await arm.start_job(
+        async def submit():
+            self._check_stop(guard)
+            check_state(before)
+            return await arm.start_job(
                 [step], expected_revision=before.revision, purpose=f"LabAgent: {label}"
             )
-            # Stop may have arrived while the submission was in flight.
-            self._check_stop(guard)
-            task = asyncio.create_task(run.wait())
-            try:
-                while True:
-                    done, _ = await asyncio.wait([task], timeout=0.1)
-                    self._check_stop(guard)
-                    if done:
-                        _check_result(task.result(), label, run.id)
-                        return
-                    state = await _feedback(arm)
-                    if state.revision != before.revision:
-                        raise ArmError("Arm revision changed during motion.")
-                    if monitor:
-                        monitor(state)
-            finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+
+        async def watch(task):
+            while True:
+                done, _ = await asyncio.wait([task], timeout=0.1)
+                self._check_stop(guard)
+                if done:
+                    return task.result()
+                state = await _feedback(arm, monitoring=True)
+                if state.revision != before.revision:
+                    raise ArmError("Arm revision changed during motion.")
+                if monitor:
+                    monitor(state)
+
+        self._check_stop(guard)
+        run = None
+        try:
+            async with asyncio.timeout(30):
+                self._submission = asyncio.create_task(submit())
+                run = await watch(self._submission)
+                self._waiter = asyncio.create_task(run.wait())
+                result = await watch(self._waiter)
+                self._waiter = None
+                if getattr(result, "id", run.id) != run.id:
+                    raise ArmError(f"Unexpected RUA result for run {run.id}. Inspect the arm.")
+                self._submission = None
+                _check_result(result, label, run.id)
+                return run.id, result
+        except ArmError:
+            raise
+        except Exception as exc:
+            stage = f"outcome of run {run.id}" if run else "job admission"
+            raise ArmError(f"RUA {stage} unknown at {label}. Inspect the arm and job history.") from exc

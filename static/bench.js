@@ -2,6 +2,7 @@ import { LiveClient } from "./live.js";
 
 const $ = id => document.getElementById(id);
 const glyphs = {
+  cube: "M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10",
   stop: "M7 3h10l4 4v10l-4 4H7l-4-4V7z M9 9h6v6H9z",
   focus:"M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5 M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0",
   book:"M5 3h15v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2 M3 19q0-2 2-2h15 M8 3v14m4-9h4",
@@ -59,7 +60,7 @@ const voice = new LiveClient((status, detail) => {
   voiceState=status;
   $("voiceStatus").textContent=detail;
   $("wave").classList.toggle("on",status==="connected");
-  icon($("voice"),status==="connecting"?"Connecting…":status==="connected"?"End voice":"Start voice");
+  icon($("voice"),status==="connecting"?"Connecting…":status==="connected"?"End silent control":"Start silent control");
   $("voice").disabled=status==="connecting";
   if (["closed","error"].includes(status)) {
     mic?.getTracks().forEach(t=>t.stop()); mic=null;
@@ -232,11 +233,38 @@ click("setupCam",async()=>{
   try{await openCam();}finally{if(!stream)moveVideo();}
 });
 function moveVideo(){
+  // Keep the same camera, frame callbacks and voice session while changing views.
+  const host=page==="scene"?$("sceneMedia"):$("benchLayout");
+  const panel=$("cameraPanel");
+  if(panel.parentNode!==host){
+    const before=host===$("benchLayout")?host.firstElementChild:null;
+    if(host.moveBefore)host.moveBefore(panel,before);
+    else host.insertBefore(panel,before);
+  }
   if(page==="setup" && stream){
-    $("preview").prepend(video);video.classList.add("previewVideo");
-  }else{
+    if(video.parentNode!==$("preview"))$("preview").prepend(video);
+    video.classList.add("previewVideo");
+  }else if(video.nextElementSibling!==overlay){
     overlay.before(video);video.classList.remove("previewVideo");
   }
+}
+function paintViews(ctx){
+  if(document.hidden)return;
+  const phone=$("phoneVideo");
+  const second=!phone.hidden && !$("phoneFeed").hidden && performance.now()<phoneDeadline;
+  const primary=stream && video.readyState>=2 && lastDecoded && performance.now()-lastDecoded<1500;
+  function draw(source,label,x,width){
+    const w=source.videoWidth||source.width, h=source.videoHeight||source.height;
+    if(!w||!h)return;
+    const scale=Math.min(width/w,540/h);
+    ctx.drawImage(source,x+(width-w*scale)/2,36+(540-h*scale)/2,w*scale,h*scale);
+    ctx.fillStyle="#ffffff";
+    ctx.font="bold 20px system-ui";
+    ctx.fillText(label,x+12,25);
+  }
+  const split=second && phone.width<phone.height?656:512;
+  if(primary)draw(video,wrist?"RUA wrist":"Bench USB",0,second?split:1024);
+  if(second)draw(phone,"External phone",split,1024-split);
 }
 click("voice",async()=>{
   if(voice.peer)return voice.close();
@@ -244,7 +272,7 @@ click("voice",async()=>{
   await openCam();
   try{
     mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
-    await voice.connect(mic);
+    await voice.connect(mic,paintViews);
   }catch(e){mic?.getTracks().forEach(t=>t.stop());throw e;}
 });
 window.addEventListener("pagehide",()=>{void closeCam();});
@@ -514,9 +542,81 @@ function drawGraph(){
   }));
 }
 new ResizeObserver(drawGraph).observe($("bubblePlot"));
+// The second view never updates the primary camera interlock.
+let phoneOnline=false, phoneSeq=null, phoneExpiry, phoneRequest, phoneDeadline=0;
+function compareVisibility(){
+  $("comparePanel").hidden=!wrist||!stream||!lastUpload||performance.now()-lastUpload>=1750||$("phoneVideo").hidden;
+}
+click("compareViews",async()=>{
+  const button=$("compareViews"), result=$("comparison");
+  button.disabled=true;
+  result.hidden=false;
+  result.textContent="Inspecting both views…";
+  try{
+    const {observation}=await cmd("compare_views");
+    result.textContent=new Date().toLocaleTimeString("en-GB")+" · "+observation;
+  }catch(e){result.textContent=e.message;}
+  finally{button.disabled=false;}
+});
+function clearPhone(){
+  phoneDeadline=0;
+  clearTimeout(phoneExpiry);
+  $("phoneVideo").hidden=true;
+  $("phoneWaiting").hidden=false;
+  $("phoneStatus").classList.remove("on");
+  compareVisibility();
+}
+function phoneVisibility(){
+  if(!phoneOnline||document.hidden||!["bench","scene"].includes(page)){
+    phoneRequest?.abort();
+    clearPhone();
+    $("phoneFeed").hidden=true;
+    if(!phoneOnline)phoneSeq=null;
+    return;
+  }
+  $("phoneFeed").hidden=false;
+  compareVisibility();
+}
+document.addEventListener("visibilitychange",phoneVisibility);
+setInterval(async()=>{
+  if(phoneRequest||$("phoneFeed").hidden||document.hidden)return;
+  phoneRequest=new AbortController();
+  const started=performance.now();
+  let bitmap;
+  try{
+    const response=await fetch("/api/phone-frame",{
+      headers:{"X-LabAgent":"1"},cache:"no-store",
+      signal:AbortSignal.any([phoneRequest.signal,AbortSignal.timeout(1200)])
+    });
+    const seq=response.headers.get("X-Phone-Seq");
+    const stamp=response.headers.get("X-Phone-Age-Ms");
+    const age=Number(stamp);
+    if(!response.ok||!seq||!stamp||!Number.isFinite(age)||age<0||age>=1500){clearPhone();return;}
+    if(seq===phoneSeq&&!$("phoneVideo").hidden)return;
+    bitmap=await createImageBitmap(await response.blob());
+    const remaining=1500-age-(performance.now()-started);
+    if(phoneRequest.signal.aborted||remaining<=0){clearPhone();return;}
+    const canvas=$("phoneVideo");
+    if(canvas.width!==bitmap.width||canvas.height!==bitmap.height){
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
+    }
+    canvas.getContext("2d").drawImage(bitmap,0,0);
+    phoneSeq=seq;
+    phoneDeadline=performance.now()+remaining;
+    canvas.hidden=false;
+    $("phoneWaiting").hidden=true;
+    $("phoneStatus").classList.add("on");
+    compareVisibility();
+    clearTimeout(phoneExpiry);
+    phoneExpiry=setTimeout(clearPhone,remaining);
+  }catch{clearPhone();}
+  finally{bitmap?.close();phoneRequest=null;}
+},250);
 function render(s){
+  phoneOnline=!!s.phone?.online;
+  phoneVisibility();
   const t=s.teacher,robot=s.robot;
-  if(s.models)$("route").textContent="GPT-Live 1.1 → "+(s.models.robot==="gpt-6.3-astra"?"GPT-6.3 Astra":s.models.robot)+" · "+s.models.mode;
+  if(s.models)$("route").textContent="GPT-Live 1.2 → "+(s.models.robot==="gpt-6.3-astra"?"GPT-6.3 Astra":s.models.robot)+" · "+s.models.mode;
   $("trialnum").textContent="Trial "+s.trial;
   $("alarm").hidden=!s.latched;$("reset").disabled=s.running;
   $("phase").textContent=s.latched?"Stopped":s.approved?"Authorized":s.phase;
@@ -554,10 +654,16 @@ function render(s){
   if(!s.connected&&voiceState==="connected"&&voice.ownsCall)void voice.close("Control connection closed.");
   if(!voice.peer&&s.connected)$("voiceStatus").textContent="Voice is running in another tab.";
   else if(!voice.peer&&!s.connected&&$("voiceStatus").textContent==="Voice is running in another tab.")
-    $("voiceStatus").textContent="Start voice for direct Astra control.";
+    $("voiceStatus").textContent="Spoken commands, silent feedback.";
   showTeaching(t);
   if(lastEvent!==s.entries[0]?.id){
     lastEvent=s.entries[0]?.id;
+    const last=s.entries.find(e=>["fault","refused","stop","complete","live_error","start","motion","reset","tool"].includes(e.kind));
+    $("commandResult").hidden=!last;
+    if(last){
+      $("commandResult").textContent=new Date(last.at).toLocaleTimeString("en-GB")+" · "+last.message;
+      $("commandResult").classList.toggle("warn",["fault","stop","refused","live_error"].includes(last.kind));
+    }
     $("events").replaceChildren(...rows(s.entries.slice(0,4)));
     if(page==="notebook")notebook().catch(e=>toast(e.message));
   }
@@ -568,6 +674,7 @@ async function refresh(){
   refreshing=true;
   try{state=await api("state");render(state);}
   catch(e){
+    phoneOnline=false;phoneVisibility();
     $("robot").textContent="Console disconnected";
     $("robot").classList.remove("online");
     $("camstate").classList.remove("on");
@@ -582,14 +689,83 @@ async function refresh(){
   }
   finally{refreshing=false;}
 }
+let armDisplay, sceneSession, nextScenePoll, sceneExpiry;
+function paintArm(data, message){
+  clearTimeout(sceneExpiry);
+  armDisplay.update(data);
+  $("sceneStatus").classList.toggle("on",!!data);
+  $("sceneStatus").textContent=data?"Live pose":"No live pose";
+  $("sceneName").textContent=data?.arm||"SO-101";
+  $("sceneMode").textContent=data?.mode||"Waiting";
+  $("sceneMode").classList.toggle("on",!!data);
+  $("sceneInfo").textContent=message;
+  $("sceneAge").textContent=data?Math.round(data.age_ms)+" ms":"—";
+  $("sceneGrip").textContent=data?(100*data.gripperOpening).toFixed(1)+"%":"—";
+}
+async function pollScene(signal){
+  const started=performance.now();
+  try{
+    const response=await fetch("/api/scene",{
+      cache:"no-store",headers:{"X-LabAgent":"1"},
+      signal:AbortSignal.any([signal,AbortSignal.timeout(1500)]),
+    });
+    if(!response.ok)throw Error();
+    const data=await response.json();
+    if(signal.aborted)return;
+    const age=data.age_ms;
+    const remaining=750-age-(performance.now()-started);
+    if(!data.online||!Number.isFinite(age)||age<0||remaining<=0){
+      paintArm(null,data.reason||"Waiting for fresh feedback from the arm.");
+    }else if(!data.arm||!Array.isArray(data.jointNames)||data.jointNames.length!==5||
+      !Array.isArray(data.measuredJoints)||data.measuredJoints.length!==5||
+      !data.measuredJoints.every(Number.isFinite)||!Number.isFinite(data.gripperOpening)){
+      paintArm(null,"Waiting for all five joint angles and the gripper reading.");
+    }else{
+      paintArm(data,"Measured joint angles from RUA. Check the camera for physical clearance.");
+      // Expire the last pose even if the next request hangs or the server stops.
+      sceneExpiry=setTimeout(()=>paintArm(null,"Feedback expired. Waiting for a new sample."),remaining);
+    }
+  }catch{
+    if(!signal.aborted)paintArm(null,"Unable to read RUA feedback. Retrying automatically.");
+  }
+  if(!signal.aborted)nextScenePoll=setTimeout(()=>pollScene(signal),Math.max(0,200-(performance.now()-started)));
+}
+async function sceneVisibility(){
+  sceneSession?.abort();
+  clearTimeout(nextScenePoll);
+  clearTimeout(sceneExpiry);
+  if(page!=="scene"||document.hidden){
+    if(armDisplay){
+      paintArm(null,"Waiting for fresh feedback from the arm.");
+      if(page!=="scene"){armDisplay.destroy();armDisplay=null;}
+    }
+    return;
+  }
+  sceneSession=new AbortController();
+  const {signal}=sceneSession;
+  try{
+    const {mount}=await import("/scene-assets/scene.js");
+    if(signal.aborted)return;
+    armDisplay??=mount($("armScene"));
+    await pollScene(signal);
+  }catch{
+    if(signal.aborted)return;
+    $("sceneStatus").textContent="3D unavailable";
+    $("armScene").replaceChildren(element("p","Unable to open the RUA model. Check the scene build and reload."));
+  }
+}
+document.addEventListener("visibilitychange",sceneVisibility);
 function navigate(){
-  page=["notebook","setup"].includes(location.hash.slice(1))?location.hash.slice(1):"bench";
+  page=["notebook","setup","scene"].includes(location.hash.slice(1))?location.hash.slice(1):"bench";
+  document.title="LabAgent · "+({bench:"Bench",notebook:"Notebook",scene:"3D arm",setup:"Setup"})[page];
   for(const link of document.querySelectorAll("nav a")){
     const active=link.hash==="#"+page;
     link.classList.toggle("active",active);$(link.hash.slice(1)).hidden=!active;
   }
   if(page==="notebook"){selected=null;notebook().catch(e=>toast(e.message));}
   moveVideo();
+  void sceneVisibility();
+  phoneVisibility();
   if(lastDecoded)lastDecoded=performance.now();
   if(page==="setup")chooseCamera().catch(e=>toast(e.message));
   window.scrollTo(0,0);

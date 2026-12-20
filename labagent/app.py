@@ -146,6 +146,37 @@ def create_app(root: Path):
             "link": link.snapshot() if link else None,
         }
 
+    @app.get("/api/scene")
+    async def scene():
+        return app.state.telemetry.scene()
+
+    @app.get("/model/{arm}/{asset:path}")
+    async def model(arm: str, asset: str):
+        """Load the assigned viewer model and its meshes, never arbitrary viewer URLs."""
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", arm)
+            or arm != app.state.telemetry.snapshot()["arm"]
+            or not re.fullmatch(r"robot\.urdf|(?:soft-gripper-camera/)?[A-Za-z0-9_-]+\.stl", asset)
+        ):
+            raise HTTPException(404)
+        if asset.endswith(".stl"):
+            mesh = PROJECT / ".tools/rua/robots/so101" / asset
+            if not mesh.is_file():
+                raise HTTPException(404)
+            return FileResponse(mesh, media_type="model/stl")
+        # RUA selects the gripper and camera assembly for the physical arm.
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=6) as client:
+                res = await client.get(f"http://127.0.0.1:8793/model/{arm}/robot.urdf")
+            res.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, "Start the assigned RUA viewer on port 8793.") from exc
+        return Response(res.content, media_type="application/xml")
+
+    bundle = PROJECT / ".tools/labagent-scene"
+    if bundle.is_dir():
+        app.mount("/scene-assets", StaticFiles(directory=bundle), name="scene-assets")
+
     @app.get("/api/rua-camera")
     async def camera(request: Request):
         if request.headers.get("x-labagent") != "1":
@@ -214,6 +245,25 @@ def create_app(root: Path):
         b.check_camera()
         return Response(b.frame, media_type="image/jpeg")
 
+    @app.post("/api/phone-frame")
+    async def phone_upload(request: Request):
+        b = app.state.bench
+        await b.ingest_phone(await request.body())
+        return b.phone_status()
+
+    @app.get("/api/phone-frame")
+    async def phone_view():
+        b = app.state.bench
+        jpeg = b.phone_frame()
+        if not jpeg:
+            raise ArmError("Waiting for a live phone camera.")
+        info = b.phone_status()
+        return Response(
+            jpeg,
+            media_type="image/jpeg",
+            headers={"X-Phone-Seq": str(info["seq"]), "X-Phone-Age-Ms": str(info["age_ms"])},
+        )
+
     @app.post("/api/frame")
     async def frame(request: Request):
         b = app.state.bench
@@ -225,8 +275,8 @@ def create_app(root: Path):
 
     @app.post("/api/live")
     async def connect(request: Request):
-        if request.headers.get("x-labagent-voice") != "astra-v2":
-            raise HTTPException(409, "Refresh LabAgent for GPT-Live 1.1 and Astra direct control.")
+        if request.headers.get("x-labagent-voice") != "astra-v3":
+            raise HTTPException(409, "Refresh LabAgent for GPT-Live 1.2 and Astra direct control.")
         b = app.state.bench
         b.idle()
         b.check_camera()
@@ -255,6 +305,8 @@ def create_app(root: Path):
             return b.device
         if action == "observe":
             return b.observe()
+        if action == "compare_views":
+            return await b.inspect_views(both=True)
         if action == "report":
             return {"report_id": b.book.report(cmd.trial)}
         if action == "note" and cmd.note.strip():

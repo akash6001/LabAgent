@@ -17,6 +17,8 @@ from .teach import Teacher
 from .viewer import ViewerClient
 
 FRESH_SECONDS = 1.75
+PHONE_SECONDS = 1.5
+PAIR_SECONDS = 0.65
 APPROVAL_SECONDS = 45
 
 
@@ -36,6 +38,10 @@ class Bench:
             vision.Vision(json.loads(self.config.read_text())) if self.config.exists() else None
         )
         self.frame = self.baseline = None
+        self._phone = None
+        self.phone_time = 0.0
+        self.phone_seq = 0
+        self._comparing = asyncio.Lock()
         self.input = None
         self.sighted = self.approved_until = 0
         self.tags = {}
@@ -44,6 +50,7 @@ class Bench:
         self.motion = self.watch = None
         self.phase = "Idle"
         self._lifted = False
+        self._last_lift = None
         self.teaching = self.approving = False
         self.latched = self.book.needs_inspection()
         if self.latched:
@@ -55,7 +62,6 @@ class Bench:
         self.device = {}
         self.probing = False
         self._frames = asyncio.Lock()
-        self._messages = set()
 
     @property
     def busy(self):
@@ -66,16 +72,19 @@ class Bench:
         return self.frame is not None and time.monotonic() - self.sighted < FRESH_SECONDS
 
     def status(self):
+        trial, lift = self._last_lift or (None, None)
         return {
             "source": self.source,
             "approved_action": self.approved_action if self.approved_until > time.monotonic() else None,
             "camera_source": self.input,
             "robot": self.device,
+            "last_lift": lift if trial == self.book.trial else None,
             "phase": self.phase,
             "running": self.busy,
             "latched": self.latched,
             "approved": max(0, math.ceil(self.approved_until - time.monotonic())),
             "camera": self.fresh,
+            "phone": self.phone_status(),
             "calibrated": self.camera is not None,
             "tags": self.tags if self.fresh else {},
             "analysis": self.analysis if self.fresh else {},
@@ -87,6 +96,66 @@ class Bench:
             "connected": self.live.connected,
             "teacher": self.teacher.status(),
         }
+
+    def phone_status(self):
+        age = time.monotonic() - self.phone_time if self._phone else None
+        return {
+            "online": age is not None and 0 <= age < PHONE_SECONDS,
+            "age_ms": int(age * 1000) if age is not None else None,
+            "seq": self.phone_seq,
+        }
+
+    async def ingest_phone(self, data):
+        received = time.monotonic()
+        if (
+            len(data) > 2_097_152
+            or not data.startswith(b"\xff\xd8\xff")
+            or not data.endswith(b"\xff\xd9")
+        ):
+            raise ValueError("Expected a phone JPEG up to 2 MiB.")
+        await asyncio.to_thread(vision._frame, data)
+        if received > self.phone_time:
+            self._phone, self.phone_time = data, received
+            self.phone_seq += 1
+
+    def phone_frame(self):
+        return self._phone if self.phone_status()["online"] else None
+
+    def paired_phone(self):
+        if self.input == "wrist" and self.fresh and abs(self.sighted - self.phone_time) <= PAIR_SECONDS:
+            return self.phone_frame()
+        return None
+
+    async def inspect_views(self, *, both=False):
+        self.check_camera()
+        if self._comparing.locked():
+            raise ArmError("A camera observation is already running.")
+        async with self._comparing:
+            frame, trial, stamp = self.frame, self.book.trial, self.sighted
+            phone = self.paired_phone()
+            if both and not phone:
+                raise ArmError("Waiting for a fresh wrist and phone pair.")
+            views = [self.input or "primary"]
+            if phone:
+                views.append("phone")
+                observation = await describe(frame, phone=phone)
+            else:
+                observation = await describe(frame)
+            if phone:
+                self.book.add("reference", "Phone view for camera comparison.", image=phone, trial=trial)
+            self.book.add(
+                "vision",
+                "Camera description (unverified) · " + observation,
+                {"views": views},
+                image=frame,
+                trial=trial,
+            )
+            return {
+                "observation": observation,
+                "views": views,
+                "frame_age_s": round(time.monotonic() - stamp, 1),
+                "verified": False,
+            }
 
     async def probe(self):
         if self.probing or self.busy or self.approved_until > time.monotonic():
@@ -104,12 +173,6 @@ class Bench:
         if kind in ("live_closed", "live_error") and self.source == "voice":
             await self.interrupt("Voice connection interrupted.")
         self.book.add(kind, text)
-
-    def say(self, message):
-        if self.live.connected:
-            task = asyncio.create_task(self.live.notify(message))
-            self._messages.add(task)
-            task.add_done_callback(self._messages.discard)
 
     def _inspect(self, data):
         markers = vision.detect_markers(data)
@@ -292,7 +355,7 @@ class Bench:
                     try:
                         await self.interrupt(str(exc))
                     except ArmError as error:
-                        self.say(str(error))
+                        self.book.add("fault", str(error))
 
     def start(self, source, operation="pour"):
         if self.busy or self.approving or self.teaching:
@@ -315,10 +378,18 @@ class Bench:
         self.analysis.pop("reaction", None)
         self.levels.clear()
         self.baseline = self.frame
-        self.phase = "Starting"
+        if operation == "lift":
+            self._last_lift = None
+            self.phase = "Checking lift"
+        else:
+            self.phase = "Starting"
         self.motion = asyncio.create_task(self._run(operation))
 
     async def _progress(self, stage):
+        if stage == "raised":
+            # Publish just one lift outcome, with its measurements, on return.
+            self.guard()
+            return
         self.phase = stage
         self.guard()
         self.book.add(
@@ -326,30 +397,47 @@ class Bench:
         )
         if stage == "lift" and not self._lifted:
             self._lifted = True
-            self.say("The lift is complete. Moving over the open cup.")
-        if stage == "tilt":
-            self.say("The tilt is complete. Returning the tube.")
 
     async def _run(self, operation):
         self._lifted = False
+        result = None
         try:
             self.guard()
             if operation == "lift":
-                await self.arm.lift(self._progress, guard=self.guard)
-                msg = "The requested 20 mm lift finished within the checked limits. The arm is holding."
+                result = await self.arm.lift(self._progress, guard=self.guard)
+                if (
+                    not isinstance(result, dict)
+                    or not isinstance(result.get("run_id"), str)
+                    or not result["run_id"].strip()
+                    or any(
+                        type(result.get(key)) not in (int, float) or not math.isfinite(result[key])
+                        for key in ("start_z_mm", "end_z_mm", "rise_mm")
+                    )
+                    or result["rise_mm"] <= 0
+                    or not math.isclose(
+                        result["end_z_mm"] - result["start_z_mm"], result["rise_mm"], abs_tol=0.002
+                    )
+                ):
+                    raise ArmError("Lift measurements unconfirmed. Inspect the arm and RUA history.")
+                msg = (
+                    f"RUA measured a rise of {result['rise_mm']:g} mm. "
+                    f"Tool Z went from {result['start_z_mm']:g} mm to "
+                    f"{result['end_z_mm']:g} mm. Run {result['run_id']}."
+                )
             else:
                 await self.arm.pour(self._progress, guard=self.guard)
-                msg = "Taught sequence complete. The arm returned home."
+                msg = "Pour complete. Arm home."
             self.guard()
             self.phase = "Complete"
-            self.book.add("complete", msg, image=self.frame)
-            self.say(msg)
+            self.book.add("complete", msg, result, image=self.frame)
+            if operation == "lift":
+                self._last_lift = (self.book.trial, result)
+            return result
         except Exception as exc:  # noqa: BLE001 - an unknown motion result must block further commands
             self.latched = True
             self.phase = "Stopped"
             msg = str(exc) if isinstance(exc, ArmError) else "Controller fault. Check the arm in person."
             self.book.add("fault", msg, image=self.frame)
-            self.say(msg)
         finally:
             self.source = None
             self.device["ready"] = False
@@ -409,7 +497,11 @@ class Bench:
                 plan = {
                     "identity": identity,
                     "summary": "Astra viewer pickup, 10 mm test lift and hold.",
+                    "phone": self.phone_status()["online"],
                 }
+            elif name == "move_relative":
+                plan = await self.native.prepare_translation(**args)
+                name, args = "run_job", plan["args"]
             else:
                 plan = await self.native.prepare(name, args)
             if self.generation != stamp:
@@ -440,7 +532,8 @@ class Bench:
         try:
             self.guard()
             if name == "pick_cylinder":
-                result = await self.viewer.pickup(plan["identity"], self.guard)
+                views = {"phone_frame": self.paired_phone} if plan.get("phone") else {}
+                result = await self.viewer.pickup(plan["identity"], self.guard, **views)
                 self.guard()
                 if result["outcome"] != "completed":
                     raise ArmError(
@@ -484,7 +577,7 @@ class Bench:
                     image=self.frame if self.fresh and name == "observe_robot" else None,
                 )
                 return result
-            if name in {"run_job", "rehome"}:
+            if name in {"run_job", "rehome", "move_relative"}:
                 return await self._request_motion(name, args)
             if name in {"record_note", "record_measurements"}:
                 if not self.live.connected:
@@ -518,20 +611,7 @@ class Bench:
             if name == "pick_cylinder":
                 return await self._request_motion(name, args)
             if name == "inspect_camera":
-                self.check_camera()
-                frame, trial, stamp = self.frame, self.book.trial, self.sighted
-                observation = await describe(frame)
-                self.book.add(
-                    "vision",
-                    "Camera description (unverified) · " + observation,
-                    image=frame,
-                    trial=trial,
-                )
-                return {
-                    "observation": observation,
-                    "frame_age_s": round(time.monotonic() - stamp, 1),
-                    "verified": False,
-                }
+                return await self.inspect_views()
             if name == "stop":
                 return await self.stop("Voice stop requested.")
             if name == "status":
@@ -542,6 +622,7 @@ class Bench:
                     k: s[k]
                     for k in (
                         "robot",
+                        "last_lift",
                         "phase",
                         "running",
                         "latched",
@@ -558,7 +639,7 @@ class Bench:
                     raise ArmError("Voice link lost.")
                 await self.approve("voice", name)
                 self.start("voice", name)
-                return {"message": f"Starting {name}. Wait for completion feedback."}
+                return {"message": f"Checking the {name}.", "pending": True}
             if name == "observe":
                 return self.observe()
             if name == "report":

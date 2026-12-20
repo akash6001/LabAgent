@@ -1,4 +1,4 @@
-"""RUA web interface: MuJoCo view, live camera with CV overlays, beaker measurements, agent prompt.
+"""RUA web interface: live arm scene, camera with CV overlays, beaker measurements, agent prompt.
 
 The camera stream is a LAPTOP or PHONE camera watching the scene (not the arm's wrist camera,
 which can't see the beaker once it is grabbed).
@@ -17,6 +17,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -26,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,7 +50,17 @@ import level as lv  # noqa: E402
 import sdk_bridge  # noqa: E402
 import vision as vz  # noqa: E402
 
+if __package__:
+    from . import bridge
+else:
+    import bridge
+
 DATA = HERE / "data"
+SCENE_ASSETS = HERE.parent / ".tools" / "labagent-scene"
+MODEL_PATH = re.compile(
+    r"/model/[A-Za-z0-9_-]{1,80}/(?:robot\.urdf|(?:soft-gripper-camera/)?[a-zA-Z0-9_-]{1,160}\.stl)"
+)
+SCENE_FIELDS = ("online", "mode", "arm", "jointNames", "measuredJoints", "gripperOpening", "basePose", "age_ms")
 STAGES = {1: "Pick up the beaker", 2: "Pour", 3: "Measure level before / after pouring",
           4: "Striped background behind the beaker"}
 CONSISTENT_N = 5          # this many successes in a row = "works consistently"
@@ -111,17 +123,21 @@ class CamSource:
 class BrowserFeed:
     """Frames POSTed by the /send page (a phone's or laptop's browser camera)."""
 
-    def __init__(self):
+    def __init__(self, relay=False):
         self.cond = threading.Condition()
+        self.relay = bridge.RawRelay() if relay else None
         self.frame, self.seq, self.t_last, self.agent = None, 0, 0.0, ""
 
-    def post(self, jpeg, agent=""):
+    def post(self, jpeg, agent="", *, received=None):
+        received = time.monotonic() if received is None else received
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise ValueError("not a JPEG")
         with self.cond:
             self.frame, self.seq, self.t_last, self.agent = img, self.seq + 1, time.time(), agent
             self.cond.notify_all()
+            if self.relay:
+                self.relay.offer(jpeg, received)
 
     def connected(self):
         return time.time() - self.t_last < 3
@@ -265,10 +281,11 @@ class App:
     def __init__(self, args):
         self.args = args
         self.lock = threading.Lock()
-        self.feed = BrowserFeed()
+        self.feed = BrowserFeed(relay=args.phone and args.cam == "browser")
         self.key = args.key
         self.base_url = args.base_url
-        self.send_url = f"{args.base_url}/send" + (f"?key={args.key}" if args.key else "")
+        self.sender_key = secrets.token_urlsafe(16) if args.key else None
+        self.send_url = f"{args.base_url}/send" + (f"?key={self.sender_key}" if self.sender_key else "")
         self.cam_size = (args.width, args.height)
         DATA.mkdir(exist_ok=True)
         self.settings_path, self.session_path = DATA / "settings.json", DATA / "session.json"
@@ -292,9 +309,10 @@ class App:
             self.pipes["level"] = Pipeline("level", args.level_cam, self, do_level=True)
         for p in self.pipes.values():
             p.start()
-        # simulation
+        # The physical view never substitutes a simulated pose when telemetry is lost.
+        self.live_scene = args.phone or args.no_sim or (SCENE_ASSETS / "scene.js").is_file()
         self.sim = None
-        if not args.no_sim:
+        if not self.live_scene:
             if sys.platform.startswith("linux"):
                 # offscreen GL from a background thread: EGL is the reliable choice on Linux
                 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -352,8 +370,10 @@ class App:
             poured = round(last["initial"]["ml"] - last["final"]["ml"], 2)
         return dict(
             cams={k: cam(p) for k, p in self.pipes.items()},
+            phone_relay="embedded" if self.feed.relay else "off",
             level_cam="level" if "level" in self.pipes else "main",
             send_url=self.send_url, sender=dict(connected=self.feed.connected(), agent=self.feed.agent[:80]),
+            live_scene=self.live_scene,
             sim=dict(status="off" if sim is None else sim.status,
                      message="started with --no-sim" if sim is None else sim.message,
                      mirroring=bool(sim and sim.mirroring), joint_msg="" if sim is None else sim.joint_msg),
@@ -461,6 +481,48 @@ DENIED = (b"<!doctype html><meta name=viewport content='width=device-width'><bod
           b"<h3>Access key needed</h3>Open the address printed in the server's terminal (it ends in <code>?key=...</code>).")
 
 
+def scene_asset(name):
+    """Only the local viewer's JS modules. No absolute paths, dot segments or external symlinks."""
+    if not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.js", name):
+        return None
+    try:
+        target = (SCENE_ASSETS / name).resolve(strict=True)
+        if target.is_relative_to(SCENE_ASSETS.resolve()) and target.is_file():
+            return target.read_bytes()
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def scene_read(path):
+    """Read selected public display data. Never forward query strings, cookies or redirects."""
+    state = path == "/api/scene"
+    if not state and not MODEL_PATH.fullmatch(path):
+        return 404, {"error": "not found"}, "application/json"
+    limit = 65536 if state else 16 * 1024 * 1024
+    conn = HTTPConnection("127.0.0.1", 8810, timeout=1 if state else 5)
+    try:
+        conn.request("GET", path)
+        with conn.getresponse() as response:
+            if response.status == 200:
+                body = response.read(limit + 1)
+                if 0 < len(body) <= limit:
+                    if state:
+                        data = json.loads(body)
+                        if isinstance(data, dict):
+                            return 200, {k: data[k] for k in SCENE_FIELDS if k in data}, "application/json"
+                    else:
+                        mime = "application/xml" if path.endswith(".urdf") else "model/stl"
+                        return 200, body, mime
+    except (OSError, HTTPException, ValueError):
+        pass
+    finally:
+        conn.close()
+    if state:
+        return 200, {"online": False, "mode": "offline"}, "application/json"
+    return 503, {"error": "Robot geometry unavailable"}, "application/json"
+
+
 def make_handler(app):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -473,11 +535,21 @@ def make_handler(app):
             self.cookie_out = None
             if app.key is None or self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
                 return True
-            q = parse_qs(urlsplit(self.path).query).get("key", [None])[0]
-            if q is not None and secrets.compare_digest(q, app.key):
-                self.cookie_out = f"rua_key={app.key}; Path=/; SameSite=Strict; Max-Age=86400"
-                return True
+            url = urlsplit(self.path)
+            q = parse_qs(url.query).get("key", [None])[0]
             c = SimpleCookie(self.headers.get("Cookie", ""))
+            if (self.command, url.path) in {("GET", "/send"), ("GET", "/send.js"),
+                                             ("GET", "/style.css"), ("POST", "/api/frame")}:
+                if q and secrets.compare_digest(q, app.sender_key):
+                    secure = "; Secure" if app.args.https else ""
+                    self.cookie_out = f"rua_sender={app.sender_key}; Path=/; HttpOnly; SameSite=Strict{secure}"
+                    return True
+                if "rua_sender" in c and secrets.compare_digest(c["rua_sender"].value, app.sender_key):
+                    return True
+            if q is not None and secrets.compare_digest(q, app.key):
+                secure = "; Secure" if app.args.https else ""
+                self.cookie_out = f"rua_key={app.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400{secure}"
+                return True
             return "rua_key" in c and secrets.compare_digest(c["rua_key"].value, app.key)
 
         def send(self, code, body, ctype="application/json"):
@@ -488,6 +560,7 @@ def make_handler(app):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(b)
 
@@ -500,6 +573,13 @@ def make_handler(app):
             if path in STATIC:
                 name, ctype = STATIC[path]
                 return self.send(200, (HERE / "static" / name).read_bytes(), ctype)
+            if path.startswith("/scene-assets/"):
+                module = scene_asset(path.removeprefix("/scene-assets/"))
+                if module is None:
+                    return self.send(404, {"error": "Scene module unavailable"})
+                return self.send(200, module, "text/javascript")
+            if path == "/api/scene" or path.startswith("/model/"):
+                return self.send(*scene_read(path))
             if path == "/api/state":
                 return self.send(200, app.state())
             if path.startswith("/stream/") and path.endswith(".mjpg"):
@@ -544,7 +624,8 @@ def make_handler(app):
                 return self.send(413, {"error": "too large"})
             if self.path.split("?")[0] == "/api/frame":       # JPEG from the /send page
                 try:
-                    app.feed.post(self.rfile.read(n), self.headers.get("User-Agent", ""))
+                    received = time.monotonic()
+                    app.feed.post(self.rfile.read(n), self.headers.get("User-Agent", ""), received=received)
                 except ValueError as e:
                     return self.send(400, {"error": str(e)})
                 return self.send(200, {"ok": True, "streams": [k for k, p in app.pipes.items() if str(p.spec) == "browser"]})
@@ -729,7 +810,7 @@ def main():
     if any(str(p.spec) == "browser" for p in app.pipes.values()):
         print(f"PHONE CAMERA: open  {app.send_url}  on the phone (same Wi-Fi), accept the certificate warning, press Start")
     if args.key:
-        print("  (no password apart from that key; anyone with the link can drive the arm: share it only with the team)")
+        print("  Share the PHONE CAMERA link for video only. Keep the web UI control key private.")
     print(f"  helpers from {HELPERS_DIR}.  Ctrl+C to quit")
     try:
         srv.serve_forever()

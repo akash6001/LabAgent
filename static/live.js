@@ -1,5 +1,5 @@
 // The app owns the media stream and can keep the camera open after a call.
-const headers = { "X-LabAgent": "1", "X-LabAgent-Voice": "astra-v2", "Content-Type": "application/sdp" };
+const headers = { "X-LabAgent": "1", "X-LabAgent-Voice": "astra-v3", "Content-Type": "application/sdp" };
 
 function waitForIce(peer) {
   if (peer.iceGatheringState === "complete") return Promise.resolve();
@@ -25,7 +25,7 @@ export class LiveClient {
     this.peer = null;
   }
 
-  async connect(stream) {
+  async connect(stream, paintViews) {
     if (this.peer) throw new Error("Voice is already active.");
     const mic = stream.getAudioTracks()[0];
     if (mic?.readyState !== "live") {
@@ -33,8 +33,6 @@ export class LiveClient {
     }
     const peer = this.peer = new RTCPeerConnection();
     this.onState("connecting", "Connecting to GPT-Live…");
-    const audio = this.audio = new Audio();
-    audio.autoplay = true;
     const fail = (message) => {
       if (this.peer === peer) void this.close(message);
     };
@@ -44,11 +42,8 @@ export class LiveClient {
         signal: this.handlers.signal,
       });
     }
-    peer.ontrack = ({ track }) => {
-      if (track.kind !== "audio") return;
-      audio.srcObject = new MediaStream([track]);
-      audio.play().catch(() => fail("Allow audio playback and reconnect."));
-    };
+    // Keep Live's negotiated audio transport but never play a reply.
+    peer.ontrack = ({ track }) => { track.enabled = false; };
     peer.onconnectionstatechange = () => {
       if (["failed", "disconnected"].includes(peer.connectionState)) {
         fail("Voice connection lost.");
@@ -56,7 +51,23 @@ export class LiveClient {
     };
     try {
       peer.addTrack(mic, stream);
-      // GPT-Live 1.1 receives audio. Astra uses the separate RUA camera feed.
+      // A single send-only track avoids renegotiation as a phone comes and goes.
+      if (paintViews) {
+        const view = document.createElement("canvas");
+        view.width = 1024;
+        view.height = 576;
+        const ctx = view.getContext("2d", {alpha:false});
+        const draw = () => {
+          ctx.fillStyle = "#12171e";
+          ctx.fillRect(0, 0, view.width, view.height);
+          paintViews(ctx);
+        };
+        draw();
+        const feed = view.captureStream(5);
+        this.video = feed.getVideoTracks()[0];
+        peer.addTransceiver(this.video, {direction:"sendonly", streams:[feed]});
+        this.paintTimer = setInterval(draw, 200);
+      }
       const channel = peer.createDataChannel("oai-events");
       channel.onclose = () => fail("Voice channel closed.");
       channel.onmessage = ({ data }) => {
@@ -64,7 +75,7 @@ export class LiveClient {
         const event = JSON.parse(data);
         if (event.type === "session.started") {
           clearTimeout(this.watchdog);
-          this.onState("connected", "Listening · Astra handles robot commands.");
+          this.onState("connected", "Listening · Silent control");
         } else if (event.type === "session.closed") {
           void this.close();
         } else if (event.type === "error" && event.error?.code === "responses_validation_failed") {
@@ -101,9 +112,10 @@ export class LiveClient {
     const peer = this.peer;
     this.peer = null;
     clearTimeout(this.watchdog);
+    clearInterval(this.paintTimer);
+    this.video?.stop();
+    this.video = null;
     this.handlers.abort();
-    this.audio.pause();
-    this.audio.srcObject = null;
     const request = this.ownsCall
       ? fetch("/api/live", { method: "DELETE", headers, keepalive: true, signal: AbortSignal.timeout(5000) })
       : null;

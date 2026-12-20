@@ -44,5 +44,6 @@ if [[ ! -x node_modules/.bin/tsx || ! -f dist/viewer/index.html ]]; then
         "${pm[@]}" build
     )
 fi
+bash "$root/scripts/build-scene.sh"
 export AGENT_HOST=127.0.0.1
 exec "${pm[@]}" start:viewer --api-url "$origin" --robot "$robot"

@@ -14,14 +14,14 @@
 
 **Title** — LabAgent | A voice-controlled SO-101 laboratory assistant
 
-Use actual audio from the trial for the operator and LabAgent. Keep the arm, tube and open cup visible in the same shot. Check the recording for API keys, contact details, access codes and other private information. A handoff to another operator, a replay or a time cut should be labelled on screen.
+Record the operator’s actual commands and the silent on-screen results. Keep the arm, tube and open cup visible in the same shot. Check the recording for API keys, contact details, phone links and other private information. Label any handoff, replay or time cut. Only demonstrate motions already verified under supervision.
 
 | Time | Shot | Words |
 | --- | --- | --- |
 | 00–06 | Show the operator standing back from the bench. | “Could a researcher direct a pour without handling the tube?” |
 | 06–13 | Show both vessels with their labels and the tray. | “Our test uses vinegar and baking soda as stand-ins for a laboratory procedure.” |
-| 13–21 | Show the actual camera and operator controls. | “GPT-Live 1.1 handles conversation. GPT-6.3 Astra controls the arm through RUA.” |
-| 21–43 | Keep the SO-101 and operator controls visible. Show the requested action and actual feedback. | Operator says “Pour the vinegar.” Let the real response and action play. |
+| 13–21 | Show **3D arm**, both cameras and **Compare views**. | “Astra compares two fresh images and saves the observation in our notebook.” |
+| 21–43 | Show **Start silent control**, the SO-101 and actual feedback. | Operator says “Pour the vinegar.” Show the outcome, including any refusal or interruption. |
 | 43–51 | Show the outcome at the bench. | “[Describe what actually happened.] We didn't measure final pH.” |
 | 51–57 | Show a real notebook entry or report. | “Generate a report.” Show the resulting record if available. |
 | 57–60 | End card with project name and GitHub link. | “This is LabAgent.” |
@@ -30,7 +30,7 @@ If a physical pour hasn't passed supervised testing, use an explicitly labelled 
 
 **Description draft**
 
-LabAgent explores whether a researcher could direct a physical robot from a distance. This prototype connects a GPT-Live 1.1 conversation interface, GPT-6.3 Astra, a wrist camera and a Hebbian RUA controller for an SO-101 arm. The demonstration uses household materials. [State the demonstrated result and one limitation.]
+LabAgent explores whether a researcher could direct a physical robot from a distance. GPT-Live 1.2 receives spoken instructions and video from wrist and phone cameras. GPT-6.3 Astra handles robot decisions through Hebbian RUA. The demonstration uses household materials. [State the demonstrated result and one limitation.]
 
 Code and setup guide at https://github.com/Haoming9527/LabAgent
 
@@ -38,7 +38,7 @@ Code and setup guide at https://github.com/Haoming9527/LabAgent
 
 How much of a lab procedure could you direct without touching the equipment?
 
-At [event], we built LabAgent around a single supervised task. A researcher asks an SO-101 arm to pour vinegar into an open cup of baking soda. The software pairs GPT-Live 1.1 for conversation with GPT-6.3 Astra for robot decisions and Hebbian RUA for control. Each report charts recorded vinegar volume against the first ten seconds of bubble counts.
+At [event], we built LabAgent around a single supervised task. A researcher asks an SO-101 arm to pour vinegar into an open cup of baking soda. The software pairs GPT-Live 1.2 for voice and video with GPT-6.3 Astra for robot decisions and Hebbian RUA for control. Each report charts recorded vinegar volume against the first ten seconds of bubble counts.
 
 [Describe one verified result from the video and one thing you learned.]
 
@@ -50,6 +50,6 @@ Explore the code https://github.com/Haoming9527/LabAgent
 
 ## X draft
 
-Can a researcher direct a pour from a distance? LabAgent explores that question with GPT-Live 1.1, GPT-6.3 Astra, Hebbian RUA and an SO-101 wrist camera. [Short verified result.]
+Can a researcher direct a pour from a distance? LabAgent explores that question with GPT-Live 1.2, GPT-6.3 Astra, Hebbian RUA and an SO-101 wrist camera. [Short verified result.]
 
 [YouTube URL] https://github.com/Haoming9527/LabAgent
