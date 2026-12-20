@@ -23,7 +23,7 @@ py .\rua_web\server.py --phone
 
 On trusted Wi-Fi, open the printed **PHONE CAMERA** link on the phone and press **Start**. With `--phone` the server automatically forwards raw phone frames to the local LabAgent console. No separate forwarding process is needed. Open [Bench](http://127.0.0.1:8810/?camera=wrist) or **3D arm** to see both cameras. **Compare views** sends fresh wrist and phone images to Astra and records the comparison in the notebook without motion.
 
-Selecting **Start silent control** sends audio and combined camera video to GPT-Live 1.2. Spoken commands can move the arm directly. Read results on screen. A requested pickup uses live wrist video and an available phone reference still in Astra. See [voice control](../docs/live.md).
+Selecting **Start voice control** sends audio and combined camera video to GPT-Live 1.2. Spoken commands can move the arm directly. LabAgent gives a short spoken reply and displays the result. A requested pickup uses live wrist video and an available phone reference still in Astra. See [voice control](../docs/live.md).
 
 ## Standalone local camera
 

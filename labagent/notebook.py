@@ -95,6 +95,13 @@ def _chart(points):
     return "\n".join([*svg, "</g></svg>"])
 
 
+def _unsubmitted_start(details):
+    start = details.get("viewer_start")
+    if type(start) is int and details.get("submitted") is False:
+        return start
+    return None
+
+
 class Notebook:
     def __init__(self, root: Path):
         self.root = root
@@ -218,11 +225,20 @@ class Notebook:
         ).fetchone()
         if latch and latch["kind"] != "reset":
             return True
-        last = self.db.execute(
-            "SELECT kind FROM entries WHERE kind IN ('start','complete','viewer_result','reset') "
-            "ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return bool(last and last["kind"] == "start")
+        # Skip only a start paired with a later local refusal in the same trial.
+        # An older unresolved start must still require inspection.
+        unsent = set()
+        for row in self.db.execute(
+            "SELECT id,trial,kind,details FROM entries "
+            "WHERE kind IN ('start','refused','complete','viewer_result','reset') ORDER BY id DESC"
+        ):
+            if row["kind"] == "refused":
+                unsent.add((row["trial"], _unsubmitted_start(json.loads(row["details"]))))
+            elif row["kind"] != "start":
+                return False
+            elif (row["trial"], row["id"]) not in unsent:
+                return True
+        return False
 
     def add(self, kind, message, details=None, image=None, *, trial=None):
         trial = self.trial if trial is None else trial
@@ -329,9 +345,18 @@ class Notebook:
             md.append(f"- {e['at']} · {source.get(e['kind'], e['kind'])} · {_markdown(e['message'])}")
         if not observed:
             md.append("No observations recorded.")
+        dry_runs = [e["details"].get("outcome") for e in events if e["kind"] == "dry_result"]
+        if dry_runs:
+            md.append("## Physical dry trials")
+            md.append(
+                f"Successful {dry_runs.count('success')} · Failed {dry_runs.count('failure')} · "
+                f"Unverified {dry_runs.count('unverified')}"
+            )
+            md.append("A completed movement or test lift does not verify a liquid transfer.")
         md.append("## Conclusions")
         completed = sum(e["kind"] == "complete" for e in events)
-        attempts = sum(e["kind"] == "start" for e in events)
+        unsent = {_unsubmitted_start(e["details"]) for e in events if e["kind"] == "refused"}
+        attempts = sum(e["kind"] == "start" and e["id"] not in unsent for e in events)
         md.append(
             f"The controller confirmed {completed} of {attempts} requested motion sequences completed."
         )

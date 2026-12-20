@@ -4,13 +4,12 @@ import asyncio
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from hebbian_rua.client.llm.tool_catalog import all_robot_tool_capabilities, create_robot_tool_catalog
 
-from labagent.bench import Bench
-from labagent.live import LiveSession, _configuration, _Conversation, _job_matches
+from labagent.live import LiveSession, _configuration, _Conversation
 
 
 def proposal(name, call_id="c1", arguments="{}"):
@@ -57,40 +56,6 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
     async def say(self, words):
         await self.call.handle({"type": "session.input_transcript.delta", "delta": words})
 
-    async def test_cylinder_request_is_distinct_from_a_lift_or_a_pour(self):
-        for i, phrase in enumerate(
-            [
-                "Don't grab the measuring cylinder.",
-                "Pour the vinegar.",
-                "Are you holding the measuring cylinder?",
-                "Grab the measuring cylinder.",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("pick_cylinder", f"pick-{i}"))
-            await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_once_with("pick_cylinder", {})
-        await self.call.handle(proposal("pick_cylinder", "repeat"))
-        await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_once_with("pick_cylinder", {})
-
-    async def test_natural_cylinder_request_still_requires_one_clear_target(self):
-        for i, phrase in enumerate(
-            [
-                "Could you describe the measuring cylinder in front of you?",
-                "Go grab the measuring cylinder in front of you if it looks empty.",
-                "Go grab the measuring cylinder in front of you and pour it.",
-                "Go grab the measuring cylinder or the flask.",
-                "Go grab the measuring cylinder in front of you.",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("pick_cylinder", f"pickup-{i}"))
-            await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_once_with("pick_cylinder", {})
-
     async def test_auth_and_transport(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
             self.assertFalse(self.session.configured)
@@ -127,8 +92,8 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_call_dedupe_transcript_and_continuation(self):
         await self.say("Neutralise")
         await self.say(" the acid.")
-        await self.call.handle(proposal("pour"))
-        await self.call.handle(proposal("pour"))
+        await self.call.handle(proposal("viewer_task"))
+        await self.call.handle(proposal("viewer_task"))
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_awaited_once_with("pour", {})
         self.emit.assert_awaited_once_with("user", "Neutralise the acid.")
@@ -136,45 +101,9 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             [event["type"] for event in self.ws.sent], ["response.item.create", "response.create"]
         )
         self.assertEqual(self.ws.sent[0]["item"]["call_id"], "c1")
-        await self.call.handle(proposal("pour", "different"))
+        await self.call.handle(proposal("viewer_task", "different"))
         await asyncio.gather(*self.call.pending)
         self.assertEqual(self.dispatch.await_count, 1)
-
-    async def test_lift_is_exposed_in_both_prompts_and_has_no_arguments(self):
-        config = _configuration()
-        backend = config["delegation"]["responses"]
-        for prompt in [config["instructions"], backend["instructions"]]:
-            for phrase in ["SO-101", "lift", "pour", "status", "20 mm", "hands-free"]:
-                self.assertIn(phrase, prompt)
-            self.assertNotIn("approve", prompt.lower())
-        tools = {tool["name"]: tool for tool in backend["tools"]}
-        self.assertEqual(
-            set(tools),
-            {
-                "status",
-                "pick_cylinder",
-                "move_relative",
-                "inspect_camera",
-                "lift",
-                "pour",
-                "stop",
-                "observe",
-                "record_note",
-                "record_measurements",
-                "report",
-                "finish",
-                "observe_robot",
-                "preview_pose",
-                "run_job",
-                "rehome",
-            },
-        )
-        for name in ("lift", "move_relative", "record_note", "record_measurements"):
-            self.assertTrue(tools[name]["strict"])
-            self.assertEqual(
-                tools[name]["parameters"],
-                {"type": "object", "properties": {}, "additionalProperties": False},
-            )
 
     async def test_dictation_preserves_words_and_logs_only_spoken_measurements(self):
         for number, (words, expected) in enumerate(
@@ -234,7 +163,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.say(words)
             self.call.updated -= 1
-            for name in ("record_note", "record_measurements", "pour"):
+            for name in ("record_note", "record_measurements", "viewer_task"):
                 await self.call.handle(proposal(name, f"{name}-{number}"))
             await asyncio.gather(*self.call.pending)
         for name, words, forged in [
@@ -266,10 +195,12 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_rua_parameters_preserve_the_installed_sdk(self):
         tools = _configuration()["delegation"]["responses"]["tools"]
         for spec in create_robot_tool_catalog(all_robot_tool_capabilities()):
+            if spec.name not in {"observe_robot", "preview_pose"}:
+                continue
             entries = [tool for tool in tools if tool["name"] == spec.name]
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]["parameters"], spec.parameters_schema)
-            self.assertEqual(entries[0]["strict"], spec.name == "stop")
+            self.assertFalse(entries[0]["strict"])
 
     async def test_position_question_then_preview_is_read_only(self):
         await self.say("What is your arm position?")
@@ -302,129 +233,35 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             return {"error": "Job stopped"}
 
         self.dispatch.side_effect = pending
-        job = {"purpose": "Open the gripper", "steps": [{"gripper_opening": 0.8}]}
         await self.say("Open the gripper to eighty percent.")
         self.call.updated -= 1
-        await self.call.handle(proposal("run_job", "job", json.dumps(job)))
+        await self.call.handle(proposal("viewer_task", "job"))
         await asyncio.wait_for(waiting.wait(), timeout=1)
-        self.dispatch.assert_awaited_with("run_job", job)
+        self.dispatch.assert_awaited_with(
+            "viewer_task", {"instruction": "Open the gripper to eighty percent."}
+        )
         self.assertFalse(self.ws.sent)
         await self.say("Stop!")
         await asyncio.wait_for(asyncio.gather(*self.call.pending), timeout=1)
         self.dispatch.assert_awaited_with("stop", {})
         self.assertEqual(json.loads(self.ws.sent[0]["item"]["output"]), {"error": "Job stopped"})
-        await self.call.handle(proposal("run_job", "retry", json.dumps(job)))
+        await self.call.handle(proposal("viewer_task", "retry"))
         await asyncio.gather(*self.call.pending)
-        self.assertEqual(self.dispatch.await_count, 3)
-
-    async def test_job_callback_forwards_verified_spoken_request(self):
-        bench = Mock(spec=Bench)
-        bench.native = Mock(read=AsyncMock(return_value={"opening": 0.75}))
-        bench.fresh = False
-        bench.book = Mock()
-        bench._request_motion = AsyncMock(return_value={"message": "Complete."})
-        self.call.dispatch = Bench.voice.__get__(bench, Bench)
-        job = {"purpose": "Open the gripper", "steps": [{"gripper_opening": 0.8}]}
-        await self.say("Open the gripper to eighty percent.")
-        self.call.updated -= 1
-        await self.call.handle(proposal("run_job", "job", json.dumps(job)))
-        await asyncio.gather(*self.call.pending)
-        bench._request_motion.assert_awaited_once_with("run_job", job)
-        bench.start.assert_not_called()
-        self.assertEqual(json.loads(self.ws.sent[0]["item"]["output"]), {"message": "Complete."})
-
-    async def test_home_requires_explicit_empty_jaws(self):
-        for number, phrase in enumerate(
-            [
-                "Raise the arm 20 mm.",
-                "Don't rehome.",
-                "What if we return home?",
-                "Move the gripper up 10 mm.",
-                "Go home?",
-                "What is your arm position?",
-                "Go home.",
-                "Rehome, the jaws are not empty.",
-                "Rehome if the gripper is empty.",
-                "Don't rehome, the gripper is empty.",
-                "Rehome, are the jaws empty?",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("rehome", f"home-{number}"))
-            await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_not_awaited()
-        for number, phrase in enumerate(
-            [
-                "Rehome, the gripper is empty.",
-                "Return the arm to the saved home pose with empty jaws.",
-                "The jaws are empty. Go home.",
-                "Rehome, gripper is empty.",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("rehome", f"return-{number}"))
-            await asyncio.gather(*self.call.pending)
-            self.dispatch.assert_awaited_with("rehome", {})
-            self.assertEqual(self.dispatch.await_count, number + 1)
-
-    async def test_command_targets_must_match_words(self):
-        state = {
-            "xyz_mm": [100, 20, 55],
-            "quaternion": [0, 0, 0, 1],
-            "opening": 0.75,
-            "joints_degrees": [0, 0, 0, 0, 0],
-        }
-        jaw = [{"gripper_opening": 0.8}]
-        pose = [{"goal": {"position_mm": [110, 20, 55], "orientation": {"quaternion": [0, 0, 0, 1]}}}]
-        joints = [{"goal": {"joints_degrees": [0, 2, 0, 0, 0]}}]
-        for phrase, steps in [
-            ("open the gripper by five percent.", jaw),
-            ("set the gripper to 80%", jaw),
-            ("move the arm forward 10 millimetres.", pose),
-            ("move 1 cm forward", pose),
-            ("rotate joint two by 2 degrees", joints),
-        ]:
-            self.assertTrue(_job_matches(phrase, steps, state), phrase)
-        for phrase, steps in [
-            ("move left 10 mm", pose),
-            ("move forward a little", pose),
-            ("move forward 20 mm", pose),
-            ("open the gripper by 10 percent", jaw),
-            ("close the gripper by 5%", jaw),
-            ("open the gripper by 5% if it is clear", jaw),
-            ("move joint 1 by 2 degrees", joints),
-            ("move forward 10 mm then stop", pose),
-        ]:
-            self.assertFalse(_job_matches(phrase, steps, state), phrase)
-
-    async def test_correction_during_read_blocks_job(self):
-        async def read(name, args):
-            await self.say(" Actually don't do it.")
-            return {"opening": 0.75}
-
-        self.dispatch.side_effect = read
-        await self.say("Open the gripper by five percent.")
-        self.call.updated -= 1
-        job = {"purpose": "Open jaws", "steps": [{"gripper_opening": 0.8}]}
-        await self.call.handle(proposal("run_job", "jaw", json.dumps(job)))
-        await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_once_with("observe_robot", {"source": "current"})
+        self.assertEqual(self.dispatch.await_count, 2)
 
     async def test_invalid_and_incomplete_arguments_never_dispatch(self):
         await self.say("Raise the arm 2 cm.")
         self.call.updated -= 1
         for number, args in enumerate(
             [
-                '{"steps":[{"gripper_opening":0.3}]}',
+                '{"instruction":"Turn the arm around."}',
                 '{"purpose":"more","steps":[{"gripper_opening":NaN}]}',
                 '{"purpose":"more","steps":[],"approval":true}',
-                '{"purpose":"more","steps":[{"gripper_opening":0.3}]}',
+                "[]",
             ]
         ):
-            await self.call.handle(proposal("run_job", f"job-{number}", args))
-        partial = proposal("lift", "unfinished")
+            await self.call.handle(proposal("viewer_task", f"job-{number}", args))
+        partial = proposal("viewer_task", "unfinished")
         partial["event"]["item"]["status"] = "incomplete"
         await self.call.handle(partial)
         await asyncio.gather(*self.call.pending)
@@ -443,24 +280,24 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         for call_id in ("conclude", "repeat", "repeat"):
             await self.call.handle({**proposal("finish", call_id), "delegation_id": "old"})
             await asyncio.gather(*self.call.pending)
-        await self.call.handle({**proposal("lift", "old-lift"), "delegation_id": "old"})
+        await self.call.handle({**proposal("viewer_task", "old-lift"), "delegation_id": "old"})
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_not_awaited()
-        await self.call.handle({**proposal("lift", "new-lift"), "delegation_id": "new"})
+        await self.call.handle({**proposal("viewer_task", "new-lift"), "delegation_id": "new"})
         await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_once_with("lift", {})
+        self.dispatch.assert_awaited_once_with("viewer_task", {"instruction": "Raise the arm 2 cm."})
 
     async def test_punctuation_during_settle_is_not_another_command(self):
         await self.say("Pour the vinegar")
         observed_at = self.call.updated
-        await self.call.handle(proposal("pour", "initial"))
+        await self.call.handle(proposal("viewer_task", "initial"))
         await asyncio.sleep(0)
         await self.say(".")
         self.assertEqual(self.call.updated, observed_at)
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_awaited_once_with("pour", {})
         await self.say("!")
-        await self.call.handle(proposal("pour", "duplicate"))
+        await self.call.handle(proposal("viewer_task", "duplicate"))
         await asyncio.gather(*self.call.pending)
         self.assertEqual(self.dispatch.await_count, 1)
 
@@ -468,225 +305,28 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         for index, suffix in enumerate(["?", " no, don't do that", " into a different cup"]):
             await self.say("Pour the vinegar")
             self.call.updated -= 1
-            await self.call.handle(proposal("pour", f"pour-{index}"))
+            await self.call.handle(proposal("viewer_task", f"pour-{index}"))
             await self.say(suffix)
             await asyncio.gather(*self.call.pending)
             self.assertIn("changed", json.loads(self.ws.sent[-2]["item"]["output"])["error"])
             self.call.updated -= 1
         self.dispatch.assert_not_awaited()
 
-    async def test_polite_imperative_with_exact_pose_still_requires_matching_coordinates(self):
-        state = {"xyz_mm": [100, 20, 55], "quaternion": [0, 0, 0, 1]}
-        job = {
-            "purpose": "Raise the gripper 10 mm",
-            "steps": [
-                {"goal": {"position_mm": [100, 20, 65], "orientation": {"quaternion": [0, 0, 0, 1]}}}
-            ],
-        }
-        self.dispatch.return_value = state
-        await self.say("Could you please move the arm up by 10 millimeters")
-        self.call.updated -= 1
-        await self.call.handle(proposal("run_job", "direct", json.dumps(job)))
-        await self.say("?")
-        await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_awaited_with("run_job", job)
-        self.dispatch.reset_mock()
-        for index, phrase in enumerate(
-            [
-                "Could you please not move the arm up by 10 millimeters?",
-                "Could you tell me whether the arm can go up by 10 millimeters?",
-                "Could you please move the arm up by 10 millimeters if I asked?",
-                "Would you please move the arm up by 15 millimeters?",
-                "What if you could move the arm up by 10 millimeters?",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("run_job", f"deny-{index}", json.dumps(job)))
-            await asyncio.gather(*self.call.pending)
-        self.assertTrue(all(call.args[0] == "observe_robot" for call in self.dispatch.await_args_list))
-
     async def test_late_period_does_not_refresh_expired_motion(self):
         await self.say("Move up 20 mm")
         self.call.updated -= 11
         await self.say(".")
-        await self.call.handle(proposal("lift"))
+        await self.call.handle(proposal("viewer_task"))
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_not_awaited()
         self.assertIn("10 seconds", json.loads(self.ws.sent[0]["item"]["output"])["error"])
 
-    async def test_lift_equivalent_phrases_reach_controller_once_each(self):
-        for number, phrase in enumerate(
-            [
-                "Move up 20 millimeters.",
-                "Raise the arm 2 centimeters.",
-                "Move the arm up two centimetre",
-                "Move up like 20 millimeter",
-                "Can you move the arm up two centimetres?",
-                "Can you raise the arm 2 centimeters?",
-                "Could you raise the arm up by exactly two centimetres?",
-                "Would you move the arm 2 cm upwards for me?",
-                "Please lift the gripper by two centimetres.",
-                "LabAgent, move your arm up by twenty millimetres.",
-                "Raise arm 20mm!",
-                "Up 2 cm",
-                "Move the arm 2 cm up.",
-            ],
-            1,
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("lift", f"lift-{number}"))
-            await asyncio.gather(*self.call.pending)
-            self.dispatch.assert_awaited_with("lift", {})
-            self.assertEqual(self.dispatch.await_count, number, phrase)
-
-    async def test_no_lift_from_ambiguous_stale_wrong_or_repeated_command(self):
-        for number, phrase in enumerate(
-            [
-                "Are you able to raise the arm 2 centimeters?",
-                "How would you raise the arm 2 centimeters?",
-                "Can you raise the arm two centimetres if I ask?",
-                "Can you move up two centimetres or two millimetres?",
-                "Raise the arm two millimeter",
-                "Move up 2 cm, actually 2 mm.",
-                "Move up 2 cm vs 2 mm.",
-                "Raise the arm down 2 cm.",
-                "Move up minus 20 mm.",
-                "Move up like a bit.",
-                "Do not move up 20 millimeters.",
-                "Raise the arm.",
-                "Move down 20 mm.",
-                "Move up 20 cm.",
-                "Lift the cup by 20 mm.",
-                "Move up 20 mm then pour the vinegar.",
-                "Pour the vinegar.",
-            ]
-        ):
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("lift", f"deny-{number}"))
-            await asyncio.gather(*self.call.pending)
-        await self.say("Raise the arm 2 cm.")
-        self.call.updated -= 11
-        await self.call.handle(proposal("lift", "stale"))
-        await self.call.handle(proposal("lift", "parameters", '{"distance":20}'))
-        await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_not_awaited()
-
-    async def test_two_millimetres_is_a_small_translation_never_the_lift_shortcut(self):
-        self.dispatch.return_value = {"xyz_mm": [100, 20, 55], "quaternion": [0, 0, 0, 1]}
-        for index, (phrase, rise) in enumerate(
-            [
-                ("Raise the arm two millimeter", 20),
-                ("Move up two centimetres", 2),
-                ("Move up two centimetres", 20),
-                ("Move up two centimetres or two millimetres", 2),
-                ("Raise the arm two millimeter", 2),
-                ("Could you move the arm up by 10 millimeters?", 10),
-            ]
-        ):
-            job = {
-                "purpose": "Raise the gripper",
-                "steps": [
-                    {
-                        "goal": {
-                            "position_mm": [100, 20, 55 + rise],
-                            "orientation": {"quaternion": [0, 0, 0, 1]},
-                        }
-                    }
-                ],
-            }
-            await self.say(phrase)
-            self.call.updated -= 1
-            await self.call.handle(proposal("run_job", f"translate-{index}", json.dumps(job)))
-            await asyncio.gather(*self.call.pending)
-            if index < 4:
-                self.assertTrue(
-                    all(call.args[0] == "observe_robot" for call in self.dispatch.await_args_list)
-                )
-            else:
-                self.dispatch.assert_awaited_with("run_job", job)
-            self.dispatch.reset_mock()
-
-    async def test_relative_command_dispatches_once_without_model_pose_roundtrips(self):
-        for i, (words, axis, delta) in enumerate(
-            [
-                ("Raise the arm two millimeter", 2, 2),
-                ("Left five millimetres", 1, 5),
-                ("Up 2 mm", 2, 2),
-                ("Backwards 1 cm", 0, -10),
-                ("Can you move the gripper right 2 cm?", 1, -20),
-                ("Go forward one centimetre.", 0, 10),
-                ("Lower the arm by 3.5 mm.", 2, -3.5),
-            ]
-        ):
-            await self.say(words)
-            self.call.updated -= 1
-            await self.call.handle(proposal("move_relative", f"move-{i}"))
-            await asyncio.gather(*self.call.pending)
-            self.dispatch.assert_awaited_once_with("move_relative", {"axis": axis, "delta_mm": delta})
-            self.dispatch.reset_mock()
-            await self.call.handle(proposal("move_relative", f"again-{i}"))
-            await asyncio.gather(*self.call.pending)
-            self.dispatch.assert_not_awaited()
-
-    async def test_relative_move_cannot_override_transcript_or_lift(self):
-        for i, words in enumerate(
-            [
-                "Go up 2 cm.",
-                "Move up 4 cm",
-                "Move down a bit",
-                "Move right 2 cm or left 3 cm",
-                "Don't move right 1 cm",
-                "Move forward 1 cm if clear",
-                "Move forward 1 cm then back 5 mm",
-            ]
-        ):
-            await self.say(words)
-            self.call.updated -= 1
-            await self.call.handle(proposal("move_relative", f"bad-{i}"))
-            await asyncio.gather(*self.call.pending)
-        await self.say("Move up 2 mm.")
-        self.call.updated -= 1
-        await self.call.handle(proposal("move_relative", "override", '{"axis":2,"delta_mm":20}'))
-        await asyncio.gather(*self.call.pending)
-        self.dispatch.assert_not_awaited()
-
-    async def test_status_then_lift_refusal_is_returned_without_retry(self):
-        self.dispatch.side_effect = [{"latched": True}, {"error": "The arm is stopped."}]
-        for words in [" Raise", " the arm", " two", " centimetres", "."]:
-            await self.say(words)
-        self.call.updated -= 1
-        for tool, call_id in [("status", "check"), ("lift", "start"), ("lift", "again")]:
-            await self.call.handle(proposal(tool, call_id))
-            await asyncio.gather(*self.call.pending)
-        self.assertEqual(
-            [call.args for call in self.dispatch.await_args_list], [("status", {}), ("lift", {})]
-        )
-        result = self.ws.sent[2]["item"]
-        self.assertEqual(result["call_id"], "start")
-        self.assertEqual(json.loads(result["output"]), {"error": "The arm is stopped."})
-        self.assertIn("No fresh", json.loads(self.ws.sent[4]["item"]["output"])["error"])
-
-    async def test_voice_lift_routes_to_the_correct_bench_action(self):
-        # Exercise the actual application callback without constructing any hardware.
-        bench = Mock(spec=Bench)
-        bench.live = Mock(connected=True)
-        self.call.dispatch = Bench.voice.__get__(bench, Bench)
-        await self.say("Raise the arm 2 centimetres.")
-        self.call.updated -= 1
-        await self.call.handle(proposal("lift"))
-        await asyncio.gather(*self.call.pending)
-        bench.approve.assert_awaited_once_with("voice", "lift")
-        bench.start.assert_called_once_with("voice", "lift")
-        result = json.loads(self.ws.sent[0]["item"]["output"])
-        self.assertIn("lift", result["message"])
-
     async def test_no_permission_from_images_assistant_negation_or_stale_speech(self):
         await self.call.handle({"type": "session.output_transcript.delta", "delta": "Pour the vinegar."})
-        self.assertFalse(self.call.timers)
-        await self.call.handle(proposal("pour"))
+        self.assertFalse(self.call.utterance)
+        self.assertEqual(self.call.text["assistant"], "Pour the vinegar.")
+        self.assertFalse(self.call.updated)
+        await self.call.handle(proposal("viewer_task"))
         await asyncio.gather(*self.call.pending)
         for phrase, age in [
             ("Don't pour the vinegar.", 1),
@@ -696,15 +336,15 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         ]:
             await self.say(phrase)
             self.call.updated -= age
-            await self.call._tool({"name": "pour", "arguments": "{}", "call_id": "a"})
-        await self.call.handle(proposal("pour", "c2", '{"target":"arbitrary"}'))
+            await self.call._tool({"name": "viewer_task", "arguments": "{}", "call_id": "a"})
+        await self.call.handle(proposal("viewer_task", "c2", '{"target":"arbitrary"}'))
         await self.call.handle(proposal("move", "c3"))
         await asyncio.gather(*self.call.pending)
         self.dispatch.assert_not_awaited()
 
     async def test_stop_overrides_a_pending_instruction(self):
         await self.say("Pour the vinegar")
-        await self.call.handle(proposal("pour"))
+        await self.call.handle(proposal("viewer_task"))
         await asyncio.sleep(0)
         await self.say(" stop!")
         self.dispatch.assert_awaited_once_with("stop", {})
@@ -747,3 +387,138 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.emit.assert_awaited_once_with("user", "Generate a report.")
         self.assertEqual(self.ws.sent[0]["item"]["type"], "function_call_output")
         self.assertEqual(self.ws.sent[1]["type"], "response.create")
+
+    async def test_viewer_task_is_the_only_exposed_motion_route(self):
+        config = _configuration()
+        backend = config["delegation"]["responses"]
+        tools = {tool["name"]: tool for tool in backend["tools"]}
+        self.assertEqual(
+            set(tools),
+            {
+                "viewer_task",
+                "stop",
+                "observe_robot",
+                "preview_pose",
+                "inspect_camera",
+                "status",
+                "observe",
+                "record_note",
+                "record_measurements",
+                "report",
+                "finish",
+            },
+        )
+        self.assertTrue(tools["viewer_task"]["strict"])
+        self.assertEqual(
+            tools["viewer_task"]["parameters"],
+            {"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        for prompt in (config["instructions"], backend["instructions"]):
+            self.assertIn("viewer_task", prompt)
+            self.assertIn("Never ask how far", prompt)
+            for obsolete in (
+                "run_job",
+                "move_relative",
+                "pick_cylinder",
+                "dry_transfer",
+                "20 mm",
+                "75 mm",
+            ):
+                self.assertNotIn(obsolete, prompt)
+
+    async def test_viewer_receives_original_complete_speech_once(self):
+        for index, instruction in enumerate(
+            (
+                "Move the arm upward.",
+                "Could you move it up a little?",
+                "Lift the measuring cylinder up.",
+                "Move the arm up two centimetre",
+                "Lift 2 mm.",
+                "Move up 20 mm.",
+                "Lift it up move, try route and pouring it.",
+                "Lift it up and check the receiver, tilt right only if aligned.",
+                "Raise the cylinder and report how far it moved.",
+                "把量筒抬高一点。",
+                "Raise it, line up with the other cylinder, and tilt right for a dry pour.",
+            ),
+            1,
+        ):
+            await self.say(instruction[:5])
+            await self.say(instruction[5:])
+            self.call.updated -= 1
+            for suffix in ("a", "b"):
+                await self.call.handle(proposal("viewer_task", f"{index}-{suffix}"))
+            await asyncio.gather(*self.call.pending)
+            self.dispatch.assert_awaited_with("viewer_task", {"instruction": instruction})
+            self.assertEqual(self.dispatch.await_count, index)
+
+    async def test_obsolete_calls_cannot_override_speech(self):
+        await self.say("Lift the measuring cylinder.")
+        self.call.updated -= 1
+        for name in (
+            "run_job",
+            "rehome",
+            "move_relative",
+            "lift",
+            "pour",
+            "pick_cylinder",
+            "dry_transfer",
+        ):
+            await self.call.handle(proposal(name, name))
+        await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_not_awaited()
+        await self.call.handle(proposal("viewer_task"))
+        await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_awaited_once_with(
+            "viewer_task", {"instruction": "Lift the measuring cylinder."}
+        )
+
+    async def test_negatives_read_only_and_conditional_speech_cannot_move(self):
+        for i, instruction in enumerate(
+            (
+                "Don't lift it.",
+                "Do not raise the arm.",
+                "If the cylinder is empty, grab it.",
+                "Maybe lift the arm",
+                "Preview moving up",
+                "Record a note: Lift the measuring cylinder.",
+                "What would happen if you tilt it?",
+                "Inspect the camera",
+                "Do not pour the vinegar.",
+            )
+        ):
+            await self.say(instruction)
+            self.call.updated -= 1
+            await self.call.handle(proposal("viewer_task", str(i)))
+            await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_not_awaited()
+
+    async def test_status_then_viewer_blocker_returns_once_without_replay(self):
+        await self.say("Move it up.")
+        self.call.updated -= 1
+        self.dispatch.side_effect = [{"state": "ready"}, {"error": "No clear view"}]
+        await self.call.handle(proposal("status", "read"))
+        await asyncio.gather(*self.call.pending)
+        await self.call.handle(proposal("viewer_task", "first"))
+        await asyncio.gather(*self.call.pending)
+        self.assertEqual(json.loads(self.ws.sent[-2]["item"]["output"]), {"error": "No clear view"})
+        await self.call.handle(proposal("viewer_task", "again"))
+        await asyncio.gather(*self.call.pending)
+        self.assertEqual(self.dispatch.await_count, 2)
+        self.dispatch.assert_awaited_with("viewer_task", {"instruction": "Move it up."})
+
+    async def test_old_delegation_cannot_replay_against_next_utterance(self):
+        self.dispatch.return_value = {"error": "Lost feedback"}
+        await self.say("Move up.")
+        self.call.updated -= 1
+        await self.call.handle({**proposal("viewer_task", "first"), "delegation_id": "original"})
+        await asyncio.gather(*self.call.pending)
+        await self.say("Move to the left.")
+        self.call.updated -= 1
+        await self.call.handle({**proposal("viewer_task", "retry"), "delegation_id": "original"})
+        await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_awaited_once_with("viewer_task", {"instruction": "Move up."})
+        await self.call.handle({**proposal("viewer_task", "second"), "delegation_id": "new"})
+        await asyncio.gather(*self.call.pending)
+        self.dispatch.assert_awaited_with("viewer_task", {"instruction": "Move to the left."})
+        self.assertEqual(self.dispatch.await_count, 2)

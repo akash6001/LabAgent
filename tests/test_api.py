@@ -1,9 +1,11 @@
 """In-process HTTP coverage. Skip the application lifespan so no device probe runs."""
 
+import asyncio
 import io
 import time
 import zipfile
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import cv2
 import httpx
@@ -61,6 +63,73 @@ async def test_operator_confirmation_and_latch(client):
     assert (await command("reset")).status_code == 409
     assert (await command("reset", checked=True)).json()["approved"] == 0
     assert (await command("new", mass=-2)).status_code == 422
+
+
+async def test_viewer_progress_is_read_only(client, bench, monkeypatch):
+    progress = {"state": "running", "tools": [{"name": "observe_robot", "status": "returned"}]}
+    snapshot = AsyncMock(return_value=progress)
+    monkeypatch.setattr(app, "current_task", snapshot)
+    bench._request_motion = AsyncMock()
+    response = await client.get("/api/viewer-run")
+    assert response.json() == progress
+    assert response.headers["cache-control"] == "no-store"
+    snapshot.assert_awaited_once_with()
+    bench._request_motion.assert_not_awaited()
+
+
+async def test_viewer_submission_validates_before_reserving(client, bench):
+    route = "/api/viewer-task"
+    data = {"request_id": str(uuid4()), "instruction": "  Inspect the workspace, then stop.  "}
+    result = {"message": "Viewer task ended.", "verified": False}
+    bench._request_motion = AsyncMock(return_value=result)
+    assert (await client.post(route, json=data)).status_code == 403
+    for extra in (
+        {"instruction": " \t "},
+        {"instruction": "x" * 1501},
+        {"instruction": 42},
+        {"request_id": "bad"},
+        {"source": "voice"},
+    ):
+        assert (await client.post(route, headers=LOCAL, json=data | extra)).status_code == 422
+    assert (await client.post(route, headers=LOCAL, json=data)).json() == result
+    bench._request_motion.assert_awaited_once_with(
+        "viewer_task", {"instruction": data["instruction"].strip()}, source="terminal"
+    )
+
+
+async def test_viewer_duplicate_blocked_inflight_and_after_failure(client, bench):
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def uncertain(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        raise app.ArmError("Result uncertain.")
+
+    bench._request_motion = AsyncMock(side_effect=uncertain)
+    data = {"request_id": str(uuid4()), "instruction": "Inspect the workspace."}
+    route = "/api/viewer-task"
+    pending = asyncio.create_task(client.post(route, headers=LOCAL, json=data))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        duplicate = data | {"request_id": data["request_id"].upper(), "instruction": "Different task"}
+        response = await asyncio.wait_for(client.post(route, headers=LOCAL, json=duplicate), timeout=2)
+        assert response.status_code == 409 and "already received" in response.json()["detail"]
+    finally:
+        finish.set()
+    assert (await pending).json()["detail"] == "Result uncertain."
+    assert (await client.post(route, headers=LOCAL, json=data)).status_code == 409
+    bench._request_motion.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "instruction", ["STOP!", "Please stop now.", "halt", "abort", "cancel", "pause"]
+)
+async def test_viewer_stop_bypasses_motion_dispatch(client, bench, instruction):
+    bench._request_motion = AsyncMock()
+    data = {"request_id": str(uuid4()), "instruction": instruction}
+    response = await client.post("/api/viewer-task", headers=LOCAL, json=data)
+    assert response.status_code == 200 and bench.latched
+    bench._request_motion.assert_not_awaited()
 
 
 async def test_frame_mode_changes_clear_baseline(client):
@@ -231,7 +300,7 @@ async def test_old_console_must_refresh_before_direct_voice(client, bench):
     old = await client.post("/api/live", headers=LOCAL, content="sdp-offer")
     assert old.status_code == 409 and "Refresh" in old.json()["detail"]
     bench.live.connect.assert_not_awaited()
-    headers = LOCAL | {"x-labagent-voice": "astra-v3"}
+    headers = LOCAL | {"x-labagent-voice": "astra-v4"}
     new = await client.post("/api/live", headers=headers, content="sdp-offer")
     assert new.text == "sdp-answer"
     bench.live.connect.assert_awaited_once_with("sdp-offer")

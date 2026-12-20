@@ -8,18 +8,19 @@ from collections import deque
 from pathlib import Path
 
 from . import vision
-from .arm import Arm, ArmError, _stationary, connection
+from .arm import Arm, ArmError, _stationary, _unchanged, connection
 from .live import LiveSession, model_config
 from .native import NativeTools
 from .notebook import Notebook
 from .sight import describe
 from .teach import Teacher
-from .viewer import ViewerClient
+from .viewer import ViewerClient, ViewerRefused
 
 FRESH_SECONDS = 1.75
 PHONE_SECONDS = 1.5
 PAIR_SECONDS = 0.65
 APPROVAL_SECONDS = 45
+VIEWER_ACTIONS = {"viewer_task": "task", "pick_cylinder": "pickup", "dry_transfer": "dry_transfer"}
 
 
 class Bench:
@@ -30,6 +31,7 @@ class Bench:
         self.native = NativeTools()
         self.viewer = ViewerClient()
         self.viewer_running = False
+        self.require_pair = False
         self.native_running = False
         self.teacher = Teacher(self.arm.path)
         self.live = LiveSession(self.voice, self.emit)
@@ -236,9 +238,18 @@ class Bench:
     def guard(self):
         if self.latched:
             raise ArmError("Stop is latched. Inspect the bench.")
-        self.check_camera()
-        if self.source == "voice" and not self.live.connected:
-            raise ArmError("Voice link lost.")
+        try:
+            self.check_camera()
+            if self.source == "voice" and not self.live.connected:
+                raise ArmError("Voice link lost.")
+            if self.require_pair and self.paired_phone() is None:
+                raise ArmError("Lost the paired phone view during the dry transfer.")
+            if self.source == "trial" and (self.live.connected or self.paired_phone() is None):
+                raise ArmError("The supervised trial lost its paired camera view or exclusive control.")
+        except ArmError as exc:
+            if self.viewer_running and self.viewer.refuse_pending(str(exc)):
+                raise ViewerRefused(str(exc)) from None
+            raise
         if self.camera:
             if self.issue:
                 raise ArmError(self.issue)
@@ -311,6 +322,8 @@ class Bench:
     async def interrupt(self, reason):
         """An automatic link loss before dispatch cancels the request without braking."""
         if self.busy:
+            if self.viewer_running and self.viewer.refuse_pending(reason):
+                return
             return await self.stop(reason)
         self.generation += 1
         self.approved_until = 0
@@ -471,33 +484,84 @@ class Bench:
             result.append("No verified numerical reading.")
         return {"message": " ".join(result)}
 
-    async def _request_motion(self, name, args):
-        """Check the explicit voice request against live state and use its exact plan once."""
+    async def _check_transfer(self, arm, before):
+        from .trial_vision import assess
+        from .trials import changed, signature
+
+        self.guard()
+        wrist, phone = self.frame, self.paired_phone()
+        if not phone:
+            raise ArmError("Both views are required for a dry transfer.")
+        pair = signature(wrist, phone)
+        view = await assess(wrist, phone)
+        self.guard()
+        self.book.add("inspection", view["description"], view, phone)
+        if (
+            view["hands_near"] is not False
+            or view["source_visible"] is not True
+            or view["receiver_visible"] is not True
+            or view["grasp_verified"] is not (before.gripper_opening < 0.98)
+        ):
+            raise ArmError(view["reason"] or "Cannot verify both cylinders, grip and clearance.")
+        # The observer can take several seconds. Recheck the arm on the same subscription.
+        after = await _stationary(
+            arm,
+            revision=before.revision,
+            newer_than=int(before.sampled_unix_nano.root),
+            guard=self.guard,
+        )
+        _unchanged(before, after)
+        self.guard()
+        if (before.gripper_opening < 0.98) != (after.gripper_opening < 0.98) or changed(
+            pair, signature(self.frame, self.paired_phone())
+        ):
+            raise ArmError("Grip or scene changed during inspection. No transfer submitted.")
+
+    async def _request_motion(self, name, args, *, source="voice"):
+        """Check a single operator request against live state and use its exact plan once."""
         self.idle()
-        if not self.live.connected:
+        if source == "terminal":
+            if name != "viewer_task":
+                raise ArmError("Unsupported viewer task.")
+        elif source == "trial":
+            if name != "pick_cylinder" or self.live.connected:
+                raise ArmError("Only an exclusive supervised pickup is available here.")
+        elif source != "voice" or not self.live.connected:
             raise ArmError("Connect voice first.")
         self._lifted = False
         self.phase = "Preview"
-        self.source = "voice"
+        self.source = source
         self.approving = True
         stamp = self.generation
         try:
             self.guard()
-            if name == "pick_cylinder":
-                if args or self.input != "wrist":
-                    raise ArmError("Use the RUA wrist view for a cylinder pickup.")
+            if name in VIEWER_ACTIONS:
+                instruction = args.get("instruction", "")
+                if self.input != "wrist":
+                    raise ArmError("Connect the RUA wrist camera to run a viewer task.")
+                if (
+                    set(args) - {"instruction"}
+                    or not isinstance(instruction, str)
+                    or (name != "pick_cylinder" and not instruction.strip())
+                    or len(instruction) > 1500
+                ):
+                    raise ArmError("Invalid viewer instruction.")
+                self.require_pair = name == "dry_transfer"
+                self.guard()
                 async with connection() as (_, arm, identity, control):
                     state = await _stationary(arm)
                     if not control or state.mode != "holding" or state.active_command:
                         raise ArmError("The assigned arm must be enabled and holding still.")
-                    if state.gripper_opening < 0.98:
+                    if name == "pick_cylinder" and state.gripper_opening < 0.98:
                         raise ArmError(
                             "Pickup requires fully open empty jaws. Leave any existing grip alone."
                         )
+                    if name == "dry_transfer":
+                        await self._check_transfer(arm, state)
                 plan = {
                     "identity": identity,
-                    "summary": "Astra viewer pickup, 10 mm test lift and hold.",
-                    "phone": self.phone_status()["online"],
+                    "summary": "RUA viewer · " + (instruction or "Supervised cylinder pickup."),
+                    "phone": self.paired_phone() is not None,
                 }
             elif name == "move_relative":
                 plan = await self.native.prepare_translation(**args)
@@ -508,16 +572,17 @@ class Bench:
                 raise ArmError("Motion request interrupted.")
             self.guard()
             self.book.add("preview", plan["summary"], plan)
-            self.book.add("start", plan["summary"], plan, self.frame)
+            start_id = self.book.add("start", plan["summary"], plan, self.frame)
             self.analysis.pop("level", None)
             self.levels.clear()
             self.phase = "Executing"
             self.native_running = True
-            self.viewer_running = name == "pick_cylinder"
-            self.motion = asyncio.create_task(self._run_native(name, args, plan))
+            self.viewer_running = name in VIEWER_ACTIONS
+            self.motion = asyncio.create_task(self._run_native(name, args, plan, start_id))
         finally:
             self.approving = False
             if not self.native_running:
+                self.require_pair = False
                 self.source = None
                 if not self.latched:
                     self.phase = "Idle"
@@ -528,12 +593,20 @@ class Bench:
                 await self.stop("Native tool connection lost.")
             raise
 
-    async def _run_native(self, name, args, plan):
+    async def _run_native(self, name, args, plan, start_id):
         try:
-            self.guard()
-            if name == "pick_cylinder":
+            if name in VIEWER_ACTIONS:
                 views = {"phone_frame": self.paired_phone} if plan.get("phone") else {}
-                result = await self.viewer.pickup(plan["identity"], self.guard, **views)
+                delegate = getattr(self.viewer, VIEWER_ACTIONS[name])
+                try:
+                    self.guard()
+                    result = await delegate(plan["identity"], self.guard, **views, **args)
+                except ViewerRefused as exc:
+                    detail = f"{exc} No request submitted."
+                    self.book.add("refused", detail, {"viewer_start": start_id, "submitted": False})
+                    if not self.latched:
+                        self.phase = "Idle"
+                    return {"error": detail, "submitted": False, "retry": False}
                 self.guard()
                 if result["outcome"] != "completed":
                     raise ArmError(
@@ -547,6 +620,7 @@ class Bench:
                     self.frame,
                 )
                 return result
+            self.guard()
             result = await self.native.execute(name, args, plan, self.guard)
             self.guard()
             self.phase = "Complete"
@@ -563,7 +637,7 @@ class Bench:
             self.book.add("fault", detail, image=self.frame)
             return {"error": detail, "retry": False}
         finally:
-            self.native_running = self.viewer_running = False
+            self.native_running = self.viewer_running = self.require_pair = False
             self.source = None
             self.device = {"ready": False, "reason": "Refresh feedback after motion."}
 
@@ -577,7 +651,7 @@ class Bench:
                     image=self.frame if self.fresh and name == "observe_robot" else None,
                 )
                 return result
-            if name in {"run_job", "rehome", "move_relative"}:
+            if name in VIEWER_ACTIONS or name in {"run_job", "rehome", "move_relative"}:
                 return await self._request_motion(name, args)
             if name in {"record_note", "record_measurements"}:
                 if not self.live.connected:
@@ -608,8 +682,6 @@ class Bench:
                 raise ValueError("Incomplete notebook entry.")
             if args:
                 raise ValueError("Unexpected parameters.")
-            if name == "pick_cylinder":
-                return await self._request_motion(name, args)
             if name == "inspect_camera":
                 return await self.inspect_views()
             if name == "stop":

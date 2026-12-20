@@ -14,23 +14,23 @@
 
 **Title** — LabAgent | A voice-controlled SO-101 laboratory assistant
 
-Record the operator’s actual commands and the silent on-screen results. Keep the arm, tube and open cup visible in the same shot. Check the recording for API keys, contact details, phone links and other private information. Label any handoff, replay or time cut. Only demonstrate motions already verified under supervision.
+Choose a tested supervised task. This script assumes an empty rehearsal. If you demonstrate the separately taught vinegar transfer, name the materials and use the corresponding voice command. Record the actual instructions, spoken replies and on-screen results. Keep the physical arm and labware in frame. Check the recording for API keys, contact details, phone links and other private information. Label any handoff, replay or time cut.
 
 | Time | Shot | Words |
 | --- | --- | --- |
-| 00–06 | Show the operator standing back from the bench. | “Could a researcher direct a pour without handling the tube?” |
-| 06–13 | Show both vessels with their labels and the tray. | “Our test uses vinegar and baking soda as stand-ins for a laboratory procedure.” |
-| 13–21 | Show **3D arm**, both cameras and **Compare views**. | “Astra compares two fresh images and saves the observation in our notebook.” |
-| 21–43 | Show **Start silent control**, the SO-101 and actual feedback. | Operator says “Pour the vinegar.” Show the outcome, including any refusal or interruption. |
-| 43–51 | Show the outcome at the bench. | “[Describe what actually happened.] We didn't measure final pH.” |
-| 51–57 | Show a real notebook entry or report. | “Generate a report.” Show the resulting record if available. |
+| 00–06 | Show the operator and physical bench. | “Could a researcher direct an arm without handling the labware?” |
+| 06–13 | Show the empty vessels and the integrated 3D arm on Bench. | “We’re rehearsing with empty cylinders. The 3D view follows measured joints.” |
+| 13–21 | Show **Live feed**, both cameras and a real **Compare views** result. | “The wrist shows the jaws. A phone gives us a second angle.” |
+| 21–43 | Show the voice button or **Command terminal**, the SO-101 and **Procedure**. | [Use the exact spoken or typed request from the supervised test.] Keep any refusal or interruption visible. |
+| 43–51 | Show the actual arm alongside **Arm feedback**. | “[Describe what physically moved and what remained uncertain.]” |
+| 51–57 | Show the real trial in **Notebook**. | “Here’s the evidence we saved.” Show a graph only with actual measured data or clearly label it as empty. |
 | 57–60 | End card with project name and GitHub link. | “This is LabAgent.” |
 
-If a physical pour hasn't passed supervised testing, use an explicitly labelled empty rehearsal or show the blocked request with the arm stationary. Explain what is still untested. If voice access is unavailable, show the actual manual controls and label the voice integration as pending. Never imply that bubbling proves neutral pH or that this demonstration validates hazardous handling.
+If a request was blocked, explain the reason and show the stationary arm. If only the terminal was used, label the task as typed. Distinguish a completed viewer run from a physically verified lift or pour. Never imply that bubbling proves neutral pH or that the demonstration validates hazardous handling.
 
 **Description draft**
 
-LabAgent explores whether a researcher could direct a physical robot from a distance. GPT-Live 1.2 receives spoken instructions and video from wrist and phone cameras. GPT-6.3 Astra handles robot decisions through Hebbian RUA. The demonstration uses household materials. [State the demonstrated result and one limitation.]
+LabAgent explores whether a researcher could direct a physical robot from a distance. Its Bench combines a measured 3D arm view, wrist and optional phone cameras, GPT-Live 1.2 voice control and a command terminal. GPT-6.3 Astra can use Hebbian RUA tools to plan and execute a supervised task. [State the input used, the physical result and one limitation.]
 
 Code and setup guide at https://github.com/Haoming9527/LabAgent
 
@@ -38,11 +38,11 @@ Code and setup guide at https://github.com/Haoming9527/LabAgent
 
 How much of a lab procedure could you direct without touching the equipment?
 
-At [event], we built LabAgent around a single supervised task. A researcher asks an SO-101 arm to pour vinegar into an open cup of baking soda. The software pairs GPT-Live 1.2 for voice and video with GPT-6.3 Astra for robot decisions and Hebbian RUA for control. Each report charts recorded vinegar volume against the first ten seconds of bubble counts.
+At [event], we built LabAgent for a supervised SO-101 arm. You can speak to GPT-Live 1.2 or type an instruction. GPT-6.3 Astra uses the Hebbian RUA viewer to work through the request. Bench shows camera views, measured arm feedback and recent tool results together.
 
 [Describe one verified result from the video and one thing you learned.]
 
-We chose household materials so we could explore remote handling without testing on hazardous substances. Establishing safe use in a real laboratory would require separate validation.
+Our goal is to explore how remote handling could reduce direct contact. The project separates dry rehearsals from a taught vinegar and baking soda demonstration. Hazardous materials would require separate validation.
 
 Watch the one-minute demo [YouTube URL]
 

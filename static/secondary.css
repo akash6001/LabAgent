@@ -1,0 +1,155 @@
+/* Notebook, setup and review dialogs share the instrument's square controls. */
+#notebook, #setup, #modal, #toast, #alarm {
+  color-scheme: dark;
+  --control-rule: #383838;
+  --caption: 500 11px/1.5 var(--mono);
+  --gutter: clamp(16px, 2vw, 32px);
+}
+:is(#notebook, #setup) .title { gap: 18px; flex-wrap: wrap; }
+:is(#notebook, #setup) h1 {
+  font: 750 clamp(38px, 5.5vw, 80px)/.99 var(--sans);
+  letter-spacing: -.065em;
+  text-transform: uppercase;
+}
+:is(#notebook, #setup) .title p { margin-top: 12px; max-width: 62ch; }
+:is(#notebook, #setup) .panel {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg);
+  padding: var(--gutter) 0;
+  margin: 0;
+  box-shadow: none;
+}
+:is(#notebook, #setup) h2 {
+  font: 600 15px/1.3 var(--sans);
+  text-transform: uppercase;
+  letter-spacing: .01em;
+}
+#graphTitle::before, #setup h2::before {
+  margin-right: 12px;
+  color: #929290;
+  font: 400 12px var(--mono);
+  vertical-align: 1px;
+}
+#graphTitle::before, #setup .setupGrid > .teach h2::before { content: "[01]"; }
+#setup .setupGrid > div h2::before { content: "[02]"; }
+#setup .setupGrid .teach + .teach h2::before { content: "[03]"; }
+:is(#notebook, #setup, #modal) :is(select, input:not([type=checkbox]), textarea) {
+  background: #141414;
+  border: 1px solid var(--control-rule);
+  border-radius: 0;
+  color: var(--ink);
+  font: 400 16px/1.4 var(--sans);
+  letter-spacing: normal;
+  text-transform: none;
+  min-height: 42px;
+  padding: 9px 12px;
+}
+:is(#notebook, #setup, #modal) :is(input, textarea)::placeholder { color: #929290; }
+:is(#notebook, #setup, #modal) :is(input, textarea, select):focus-visible {
+  outline: 1px solid var(--teal);
+  outline-offset: 1px;
+}
+:is(#setup, #modal) label:not(:has(input[type=checkbox])), #notebook :is(dt, summary, #graphCount) {
+  font: var(--caption);
+  text-transform: uppercase;
+  letter-spacing: .065em;
+  color: var(--muted);
+}
+:is(#setup, #modal) label:focus-within, #notebook summary:hover { color: var(--teal); }
+:is(#setup, #modal) label:has(input[type=checkbox]) { font: 500 15px/1.45 var(--sans); }
+:is(#setup, #modal) input[type=checkbox] { accent-color: var(--teal); }
+
+/* Trial readouts and activity log */
+#notebook .bookBar { flex-wrap: wrap; }
+#notebook .bookBar .buttons:first-child { flex: 1 1 260px; flex-wrap: nowrap; }
+#trials { flex: 1; width: 0; }
+#notebook .measures { margin: 22px 0 0; gap: 0; }
+#notebook .measures > div { padding: 20px 8px 22px 0; }
+#notebook .measures > div + div { padding-left: var(--gutter); border-left: 1px solid var(--line); }
+#notebook .measures dd {
+  font: 700 clamp(32px, 4vw, 64px)/1.04 var(--sans);
+  letter-spacing: -.06em;
+  margin-top: 12px;
+}
+#entries { max-height: clamp(190px, 32vh, 360px); scrollbar-color: #414141 var(--bg); }
+#entries .row { border-color: #252525; font-size: 15px; }
+#entries .row :is(time, strong) { font: var(--caption); letter-spacing: .03em; }
+#entries .row strong { color: var(--ink); text-transform: uppercase; }
+#entries .row.warn strong { color: var(--danger); }
+#notebook summary { padding: 15px 0; }
+#notebook details[open] > summary { color: var(--teal); }
+#pointTable button { width: 100%; border-top: 1px solid var(--line); padding: 12px; background: none; }
+#pointTable button:hover { background: #202020; }
+#bubblePlot text { font: 400 11px var(--mono); fill: var(--muted); }
+#bubblePlot .caption { font: 500 13px var(--sans); fill: var(--ink); }
+#bubblePlot .grid { stroke: var(--line); stroke-dasharray: 2 4; }
+#bubblePlot .axis { stroke: #929290; stroke-width: 1; }
+#bubblePlot .mark { fill: var(--ink); stroke: var(--bg); }
+#bubblePlot .selected .mark, #bubblePlot .point:is(:hover,:focus) .mark {
+  fill: var(--bg);
+  stroke: var(--teal);
+  stroke-width: 3;
+}
+#emptyGraph strong, #emptyGraph p { background: var(--bg); padding-inline: 10px; }
+#addMeasurements { color: var(--ink); background: #141414; }
+#addMeasurements:hover { background: #292929; }
+#graphReadout { font: 400 12px/1.6 var(--mono); color: var(--ink); }
+
+/* Setup */
+#setup .setupGrid { gap: 0; }
+#setup .setupGrid .between, #setup .buttons { flex-wrap: wrap; }
+#setup .teach p { max-width: 64ch; line-height: 1.55; }
+#setup #preview { border: 1px solid var(--control-rule); border-radius: 0; background: #101010; color: var(--muted); }
+#noPreview, #tagList, #analysis { font: 400 12px/1.55 var(--mono); overflow-wrap: anywhere; }
+#poses { border-top: 1px solid var(--line); }
+#poses li { padding: 14px 10px; color: var(--muted); }
+#poses li > span { font: 400 12px var(--mono); }
+#poses li > span:first-child { min-width: 20px; text-align: center; }
+#poses li.next { border-radius: 0; background: #141414; color: var(--ink); border-left: 2px solid var(--teal); }
+#poses li.done { color: var(--ink); }
+#poses :is(.done, .next) > span:first-child { color: var(--teal); }
+#poses small { margin-top: 2px; }
+#savePath .buttons label { flex: 1 1 96px; min-width: 0; }
+@media (min-width: 761px) {
+  #setup .setupGrid > .teach { padding-right: var(--gutter); }
+  #setup .setupGrid > div { border-left: 1px solid var(--line); }
+  #setup .setupGrid > div .teach { padding-left: var(--gutter); }
+}
+
+/* Review and emergency states */
+#modal, #toast, #alarm {
+  background: #101010;
+  border: 1px solid var(--control-rule);
+  color: var(--ink);
+  border-radius: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+#modal { width: min(92%, 455px); max-height: 90dvh; padding: var(--gutter); }
+#modal:has(pre) { width: min(92%, 780px); }
+#modal::backdrop { background: #000a; }
+#modal #dialogTitle { font: 700 clamp(28px, 4vw, 39px)/1.04 var(--sans); letter-spacing: -.055em; }
+#modal .between { align-items: flex-start; border-bottom: 1px solid var(--line); padding-bottom: 18px; }
+#modal #cancel { color: var(--ink); min-width: 36px; min-height: 36px; }
+#modal #contents { margin-top: 18px; }
+#modal #contents p { font: 400 15px/1.5 var(--sans); color: var(--muted); }
+#modal pre { font: 400 13px/1.65 var(--mono); color: var(--ink); }
+#modal #contents img[src$="/chart.svg"] { filter: invert(1) grayscale(1); }
+#modal #confirm { width: 100%; margin-top: 8px; min-height: 48px; }
+#toast { width: max-content; font: 500 14px/1.45 var(--sans); }
+#alarm { border-color: var(--danger); color: var(--danger); }
+#alarm button { border-color: currentColor; color: inherit; background: none; }
+#alarm button:hover { background: #202020; }
+@media (max-width: 760px) {
+  #notebook .bookBar .buttons:first-child { flex: auto; }
+  #notebook .measures > div, #notebook .measures > div + div { padding: 14px 7px; }
+  #notebook .measures > div:first-child { padding-left: 0; }
+  #notebook .measures dt { letter-spacing: 0; }
+  #notebook .measures dd { font-size: clamp(22px, 5.75vw, 32px); }
+  #notebook .title .buttons { flex-wrap: wrap; }
+  #entries .row { gap: 6px 10px; }
+  #setup .setupGrid > div { margin-top: 0; }
+  #alarm button { margin: 10px 0 0; display: flex; }
+}

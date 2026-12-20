@@ -8,6 +8,7 @@ import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from dotenv import load_dotenv
@@ -19,7 +20,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .arm import ArmError, _token
 from .bench import Bench
+from .runner import current_task
 from .telemetry import Telemetry
+from .timebase import maintain
+from .trial_cli import serve
+from .trials import TrialSupervisor
 
 PROJECT = Path(__file__).resolve().parent.parent
 
@@ -63,6 +68,12 @@ async def wrist_access():
         ) from exc
 
 
+class ViewerTask(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    instruction: str = Field(strict=True, min_length=1, max_length=1500)
+    request_id: UUID
+
+
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     action: str
@@ -90,25 +101,33 @@ def create_app(root: Path):
         load_dotenv(root / "robot.env", interpolate=False)
         bench = app.state.bench = Bench(root)
         app.state.telemetry = Telemetry()
+        trials = app.state.trials = TrialSupervisor(bench, app.state.telemetry)
+        clock = asyncio.create_task(maintain()) if os.getenv("LABAGENT_WSL_CHRONY") == "1" else None
         stream = asyncio.create_task(app.state.telemetry.run())
         watchdog = asyncio.create_task(bench.monitor())
         first = asyncio.create_task(bench.probe())
         try:
-            yield
+            async with serve(root, trials):
+                yield
         finally:
+            await trials.close()
             if bench.busy:
                 try:
                     await bench.stop("Console closing.")
                 finally:
                     await asyncio.gather(bench.motion, return_exceptions=True)
             await bench.live.close()
-            for task in (watchdog, first, stream):
+            tasks = [watchdog, first, stream]
+            if clock:
+                tasks.append(clock)
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(watchdog, first, stream, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
             bench.book.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    viewer_requests: set[UUID] = set()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -141,7 +160,9 @@ def create_app(root: Path):
     async def status():
         b = app.state.bench
         link = getattr(app.state, "telemetry", None)
+        trials = getattr(app.state, "trials", None)
         return b.status() | {
+            "dry_trial": trials.state if trials else {"enabled": False},
             "entries": b.book.entries(limit=12),
             "link": link.snapshot() if link else None,
         }
@@ -149,6 +170,27 @@ def create_app(root: Path):
     @app.get("/api/scene")
     async def scene():
         return app.state.telemetry.scene()
+
+    @app.get("/api/viewer-run")
+    async def viewer_run():
+        return await current_task()
+
+    @app.post("/api/viewer-task")
+    async def viewer_task(task: ViewerTask):
+        # Reserve before the first await. Even an uncertain result must never trigger a replay.
+        if task.request_id in viewer_requests:
+            raise HTTPException(409, "Request already received. Check the arm and viewer.")
+        viewer_requests.add(task.request_id)
+        b = app.state.bench
+        if re.match(
+            r"^(?:please[\s,]+)?(?:emergency\s+)?(?:stop|halt|abort|cancel|pause)\b",
+            task.instruction,
+            re.IGNORECASE,
+        ):
+            return await b.stop("Operator requested stop from the terminal.")
+        return await b._request_motion(
+            "viewer_task", {"instruction": task.instruction}, source="terminal"
+        )
 
     @app.get("/model/{arm}/{asset:path}")
     async def model(arm: str, asset: str):
@@ -275,11 +317,11 @@ def create_app(root: Path):
 
     @app.post("/api/live")
     async def connect(request: Request):
-        if request.headers.get("x-labagent-voice") != "astra-v3":
-            raise HTTPException(409, "Refresh LabAgent for GPT-Live 1.2 and Astra direct control.")
+        if request.headers.get("x-labagent-voice") != "astra-v4":
+            raise HTTPException(409, "Refresh LabAgent for two-way voice control.")
         b = app.state.bench
         b.idle()
-        b.check_camera()
+        # Voice and stop remain available during video recovery. Motion has its own fresh-frame guard.
         try:
             answer = await b.live.connect((await request.body()).decode())
         except RuntimeError as exc:

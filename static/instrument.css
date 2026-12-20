@@ -1,0 +1,179 @@
+@import url("/bench.css") layer(base);
+@font-face {font-family:InterTight; src:url(/fonts/inter-tight.woff2) format("woff2"); font-weight:100 900; font-display:swap}
+@font-face {font-family:GeistMono; src:url(/fonts/geist-mono.woff2) format("woff2"); font-weight:100 900; font-display:swap}
+:root {
+  --bg:#0a0a0a; --ink:#eaeae7; --line:#2c2c2c; --muted:#a2a2a0;
+  --accent:#d2f8a5; --blue:var(--accent); --teal:var(--accent); --danger:#ff9489;
+  --sans:InterTight,Arial,sans-serif; --mono:GeistMono,monospace;
+  --gap:clamp(16px,1.5vw,26px); --label:500 10.5px/1.4 var(--mono);
+  font-family:var(--sans); color-scheme:dark;
+}
+.wrap {max-width:1920px; width:94.5%}
+body>header {background:var(--bg); border:0}
+.head {height:68px; border-bottom:1px solid var(--line)}
+.brand {font:820 33px/.96 var(--sans); letter-spacing:-.084em; text-transform:uppercase; gap:0}
+.brand span {color:var(--accent)}
+.caption,.viewer,button,.button,nav a,footer,.trial,#bench h2 small,.dot,.pill,.sceneStats,#sceneInfo,.procedure a {
+  font:var(--label); text-transform:uppercase; letter-spacing:.035em;
+}
+.caption,#bench h2 small,.procedure a {color:var(--muted)}
+button,.button,nav a,.dot,.pill,.panel,.voice,.tile,.sceneStage,.feed {
+  border-radius:0; background:transparent; color:var(--ink);
+}
+button,.button {padding:10px 14px; border-color:#404040}
+button:hover:not(:disabled),.button:hover,nav a:hover {background:#262626}
+button .icon {width:15px; height:15px}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+.blue,.dark,#sendTask {background:var(--ink); color:var(--bg); border-color:transparent}
+.blue:hover:not(:disabled),.dark:hover:not(:disabled),#sendTask:hover:not(:disabled) {background:var(--accent)}
+.stop {border-color:#92453e; color:var(--danger)}
+.stop:hover:not(:disabled) {background:#5b2824}
+nav a {color:var(--muted); padding:9px 13px}
+nav .icon {display:none}
+nav a.active {background:transparent; color:var(--ink); box-shadow:inset 0 -1px var(--ink)}
+.headend {gap:18px}
+.viewer:hover,.procedure a:hover,.dot.on,.pill.on,#sceneMode.on,#robot.online {color:var(--accent)}
+.dot.on:before,.pill.on:before {background:var(--accent); box-shadow:0 0 8px #d2f8a54d}
+.dot,.pill {padding:0; color:var(--muted)}
+.dot:before,.pill:before {height:6px; width:6px; background:#858584}
+#bench {display:flex; flex-direction:column}
+#bench h2 {font:640 15px/1.35 var(--sans); text-transform:uppercase; letter-spacing:.01em}
+#bench h2 small {margin-right:6px; vertical-align:2px}
+#benchLayout {
+  order:-2; display:grid; gap:0; grid-template-columns:minmax(0,1fr) clamp(340px,27vw,510px);
+  grid-template-rows:minmax(clamp(440px,calc(100svh - 266px),900px),1fr) auto auto;
+  grid-template-areas:"stage instruments" "terminal instruments" "voice instruments";
+  border-bottom:1px solid var(--line);
+}
+#cameraPanel {display:contents}
+.sceneStage {
+  grid-area:stage; isolation:isolate; flex-direction:row;
+  background:radial-gradient(ellipse at 64% 66%,#1d1e20,transparent 68%);
+}
+.twin {position:relative; container-type:inline-size; flex:1; min-width:0}
+#phoneFeed {position:relative; width:46%; margin:16px var(--gap) 64px 0}
+#phoneFeed .feed {position:absolute; inset:0; aspect-ratio:auto; min-height:0; border:1px solid var(--line); background:#101010}
+#phoneStatus {position:absolute; top:8px; left:8px; background:#080808df; padding:6px}
+#phoneFeed:not([hidden])+.twin #armScene {left:0; top:20%}
+#phoneFeed:not([hidden])+.twin .heroType {font-size:16cqw; top:70px}
+#phoneFeed:not([hidden])~.sceneStats {flex-wrap:nowrap}
+@container (max-width:340px) {
+  .twin .stageLabel {font-size:9px}
+  .twin #sceneStatus {top:47px; left:0; right:auto; border:0; padding:0; font-size:9px}
+  .twin .robot-scene>header {right:0; bottom:40px}
+  .twin .robot-scene details {left:0; bottom:0}
+}
+.stageLabel {position:absolute; left:0; top:24px; display:flex; gap:8px; align-items:center}
+.stageLabel .icon {width:15px; height:15px}
+.heroType {
+  position:absolute; left:-.046em; top:clamp(54px,7vh,95px); font:790 13cqw/.89 var(--sans);
+  letter-spacing:-.091em; text-transform:uppercase; pointer-events:none; color:var(--ink);
+}
+.heroType span {margin-left:.45em}
+.heroType i {font-style:normal; color:#888885}
+#armScene {position:absolute; inset:15% 0 60px 9%; min-height:0}
+#armScene>p,.robot-scene,.robot-scene-canvas {height:100%}
+#armScene>p,.robot-scene-canvas>p {color:var(--muted); align-items:end; padding-bottom:52px}
+.robot-scene>header {position:absolute; top:auto; bottom:6px; right:var(--gap)}
+.robot-scene>header button,.robot-scene summary {font:var(--label); text-transform:uppercase; color:var(--ink)}
+.robot-scene>header button {border-color:#444; background:#101010d9}
+.robot-scene details {position:absolute; bottom:6px; left:0; padding:8px; border:none; background:#101010dd; max-height:70%; overflow:auto; z-index:1}
+.robot-scene details[open] {width:100%; background:#111; color:var(--muted)}
+#sceneStatus {top:18px; left:auto; right:var(--gap); border:1px solid #3a3a3a; padding:7px 9px; font:var(--label); background:#111}
+.sceneStats,#sceneInfo {position:absolute; bottom:31px; left:0; right:var(--gap); margin:0; padding:0; border:0; color:var(--muted); pointer-events:none}
+#stageXYZ {color:var(--ink); white-space:pre}
+#sceneInfo {bottom:9px; font-size:10px}
+#viewerCommand,.voice {padding:15px var(--gap) 15px 0; display:flex; align-items:center; gap:14px; border:0; border-top:1px solid var(--line)}
+#viewerCommand {grid-area:terminal}
+#viewerCommand label {flex:1; min-width:0; margin:0; font:var(--label); color:var(--muted); text-transform:uppercase}
+#instruction {width:100%; border:0; background:transparent; font:500 20px/1.4 var(--sans); letter-spacing:-.02em; padding:1px 0; margin:0; border-radius:0}
+#instruction::placeholder {color:#aaa}
+#instruction:focus {outline:0}
+#viewerCommand:focus-within {border-top-color:var(--accent)}
+.promptSign,#sendTask {display:grid; place-items:center; width:38px; height:38px; font:22px/1 var(--mono); padding:0}
+.promptSign {border:1px solid #383838; color:var(--muted)}
+.voice {grid-area:voice; flex-wrap:nowrap}
+.wave {display:flex; width:38px; height:36px; color:var(--muted)}
+.wave i {width:2px}
+#voice[aria-pressed=true] {background:transparent; border-color:var(--accent); color:var(--accent)}
+#instruments {grid-area:instruments; border-left:1px solid var(--line); display:flex; flex-direction:column; justify-content:space-between}
+#instruments>section,#instruments>.side {padding:clamp(15px,2vh,28px) 0 clamp(15px,2vh,28px) var(--gap); flex:1; display:flex; flex-direction:column; justify-content:center}
+#instruments>section {border-bottom:1px solid var(--line)}
+#instruments .between {margin:0 0 12px}
+#instruments .feedPanel {flex:1.4}
+.cameraGrid {display:grid; gap:6px; grid-template-columns:minmax(0,1fr)}
+.cameraGrid .feed {
+  background:#131313; border:1px solid #343434; height:clamp(175px,23vh,320px); min-height:0; flex:none;
+}
+.cameraLabel {top:6px; left:5px; right:5px; gap:3px; pointer-events:none}
+.cameraLabel .dot {padding:4px; background:#080808cc; font-size:9px; overflow-wrap:anywhere}
+#resolution,#standby img {display:none}
+#standby {padding:8px; text-align:center}
+#standby small,#phoneWaiting {color:var(--muted); font:var(--label)}
+.camrow {left:4px; right:4px; bottom:4px; gap:2px; flex-wrap:wrap}
+.cameraGrid button {padding:6px; font-size:10px; white-space:normal; background:#111d; border-color:#484848}
+.cameraGrid button .icon {display:none}
+#comparePanel {grid-column:1/-1}
+#comparePanel button {width:100%; color:var(--ink)}
+#comparison {max-height:145px; overflow:auto}
+.runHeadline,.grip {display:flex; align-items:baseline; gap:12px; justify-content:space-between}
+.runHeadline strong,.grip strong {font:660 clamp(34px,3.4vw,61px)/1 var(--sans); letter-spacing:-.055em; text-transform:capitalize; color:var(--ink)}
+.runHeadline .caption {text-align:right; max-width:48%}
+#toolList {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin:13px 0 9px; padding:0; list-style:none}
+#toolList li {border-top:2px solid #666; padding:4px 0; font:10px/1.4 var(--mono)}
+#toolList li[data-status=completed] {border-color:var(--accent)}
+#toolList li:is([data-status=failed],[data-status=stopped],[data-status=refused]) {border-color:var(--danger); color:var(--danger)}
+#toolList small {display:block; font-size:10px; color:var(--muted)}
+#toolList:empty {border-bottom:2px solid var(--line)}
+#runMessage,.permission p,.check p {font-size:13px}
+.panel {border:0; padding:0; margin:0}
+.grip {align-items:center; color:var(--muted)}
+.check {padding:10px 0; flex:none; border-color:var(--line)}
+.tile {height:24px; width:20px; color:var(--muted)}
+#refresh {color:var(--ink)}
+.manual summary {color:var(--muted); cursor:pointer; padding:7px 0; font:var(--label); text-transform:uppercase}
+.permission {padding-top:6px}
+.permission p {margin:4px 0}
+#lock {font-size:14px}
+#commandResult {order:-1; padding:14px 0; color:var(--accent); background:none; border-bottom:1px solid var(--line)}
+#commandResult.warn,.row.warn strong,#dryReason {color:var(--danger); background:none}
+#dryTrial,.recent {padding:20px 0; border-top:1px solid var(--line)}
+.row {border-color:var(--line)}
+.row time,.row strong {font:var(--label); text-transform:uppercase}
+footer {border-top:1px solid var(--line); justify-content:space-between; padding:15px 0; color:var(--muted)}
+@media(max-width:920px){
+  #benchLayout {display:flex; flex-direction:column}
+  .sceneStage {height:clamp(390px,82vw,630px)}
+  .heroType {font-size:15cqw}
+  #instruments {border:0}
+  #instruments>section,#instruments>.side {padding:20px 0; border-top:1px solid var(--line); border-bottom:none}
+  #viewerCommand,.voice {padding-right:0}
+  .cameraGrid .feed {height:clamp(205px,52vw,390px)}
+  .runHeadline strong,.grip strong {font-size:48px}
+  .head {height:auto; min-height:59px}
+  .headend {gap:8px}
+}
+@media(max-width:620px){
+  .wrap {width:92%}
+  .head {padding:10px 0 4px}
+  .brand {font-size:26px}
+  #armScene {inset:18% 0 68px}
+  #sceneStatus,.robot-scene>header {right:0}
+  .sceneStats,#sceneInfo {font-size:9px; right:0}
+  .sceneStats {bottom:38px}
+  .voice {gap:8px}
+  .voice .wave {display:none}
+  .voice h3,.voice p {font-size:12px}
+  .voice button {padding:10px 7px}
+  #viewerCommand {gap:8px}
+  #viewerCommand label {font-size:9px}
+  #instruction {font-size:17px}
+  footer {display:block}
+  footer span {display:block; margin:6px 0}
+}
+@media(max-width:390px){
+  .viewer,.promptSign,#sceneAge {display:none}
+  #sendTask {display:grid}
+  .voice {flex-wrap:wrap}
+  .voice button {margin:0}
+}

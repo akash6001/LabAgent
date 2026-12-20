@@ -1,5 +1,5 @@
 // The app owns the media stream and can keep the camera open after a call.
-const headers = { "X-LabAgent": "1", "X-LabAgent-Voice": "astra-v3", "Content-Type": "application/sdp" };
+const headers = { "X-LabAgent": "1", "X-LabAgent-Voice": "astra-v4", "Content-Type": "application/sdp" };
 
 function waitForIce(peer) {
   if (peer.iceGatheringState === "complete") return Promise.resolve();
@@ -42,8 +42,17 @@ export class LiveClient {
         signal: this.handlers.signal,
       });
     }
-    // Keep Live's negotiated audio transport but never play a reply.
-    peer.ontrack = ({ track }) => { track.enabled = false; };
+    const audio = this.audio = new Audio();
+    audio.autoplay = true;
+    peer.ontrack = ({ track }) => {
+      if (this.peer !== peer || track.kind !== "audio") return;
+      audio.srcObject = new MediaStream([track]);
+      audio.play().catch(() => {
+        if (this.peer !== peer) return;
+        this.playbackBlocked = true;
+        this.onState("playback", "Allow audio to hear replies. The microphone is still on.");
+      });
+    };
     peer.onconnectionstatechange = () => {
       if (["failed", "disconnected"].includes(peer.connectionState)) {
         fail("Voice connection lost.");
@@ -75,7 +84,7 @@ export class LiveClient {
         const event = JSON.parse(data);
         if (event.type === "session.started") {
           clearTimeout(this.watchdog);
-          this.onState("connected", "Listening · Silent control");
+          if (!this.playbackBlocked) this.onState("connected", "Listening · Speak a command");
         } else if (event.type === "session.closed") {
           void this.close();
         } else if (event.type === "error" && event.error?.code === "responses_validation_failed") {
@@ -107,6 +116,13 @@ export class LiveClient {
     }
   }
 
+  async playReplies() {
+    if (!this.audio || !this.playbackBlocked) return;
+    await this.audio.play();
+    this.playbackBlocked = false;
+    if (this.peer) this.onState("connected", "Listening · Speak a command");
+  }
+
   async close(error = "") {
     if (!this.peer) return;
     const peer = this.peer;
@@ -115,6 +131,10 @@ export class LiveClient {
     clearInterval(this.paintTimer);
     this.video?.stop();
     this.video = null;
+    this.playbackBlocked = false;
+    this.audio.pause();
+    this.audio.srcObject = null;
+    this.audio = null;
     this.handlers.abort();
     const request = this.ownsCall
       ? fetch("/api/live", { method: "DELETE", headers, keepalive: true, signal: AbortSignal.timeout(5000) })

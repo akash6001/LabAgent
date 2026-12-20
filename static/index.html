@@ -3,28 +3,74 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LabAgent · Bench</title>
-<link rel="stylesheet" href="/bench.css"><link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/instrument.css"><link rel="stylesheet" href="/secondary.css"><link rel="icon" href="/mark.svg">
 <script type="module" src="/bench.js"></script>
 </head>
 <body>
 <header><div class="wrap head">
-<a class="brand" href="#bench"><img src="/mark.svg" alt="" width="36" height="36">LabAgent</a>
+<a class="brand" href="#bench">LabAgent<span>.</span></a>
 <nav aria-label="LabAgent">
 <a href="#bench" data-icon="camera">Bench</a>
-<a href="#scene" data-icon="cube">3D arm</a>
 <a href="#notebook" data-icon="book">Notebook</a>
 <a href="#setup" data-icon="tune">Setup</a>
 </nav>
-<div class="headend"><a class="viewer" href="http://127.0.0.1:8793/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a>
+<div class="headend"><a class="viewer" href="http://127.0.0.1:8793/viewer/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a>
 <button class="stop" id="stop" data-icon="stop" title="Stop LabAgent motion (Esc)">Stop</button></div>
 </div></header>
 <main class="wrap">
 <div class="alert" id="alarm" role="alert" hidden>Software stop latched. Check the arm, grip and liquid flow in person. <button id="reset">Review stop</button></div>
 <section id="bench">
-<div class="title"><div><h1>Pick &amp; pour</h1><p>Vinegar into an open cup of baking soda</p></div>
+<div class="title"><div><h2><small>[04]</small> Experiment log</h2><p>Vinegar and baking soda</p></div>
 <div class="trial"><span id="trialnum">Trial 1</span><button data-icon="plus" id="new">New trial</button></div></div>
+<section id="dryTrial" class="panel" aria-labelledby="dryTitle" hidden>
+<div>
+<h2 id="dryTitle">Physical dry trials</h2>
+<dl>
+<div><dt>Attempts</dt><dd id="dryAttempts">—</dd></div>
+<div><dt>Successful</dt><dd id="drySuccesses">—</dd></div>
+<div><dt>Failed</dt><dd id="dryFailures">—</dd></div>
+<div><dt>Unverified</dt><dd id="dryUnverified">—</dd></div>
+</dl>
+</div>
+<div class="dryEvidence" role="status" aria-atomic="true">
+<div class="dryMeta"><h3>Astra observation</h3><span id="dryChecks"></span><time id="dryTime" hidden></time><strong id="dryStatus"></strong></div>
+<p id="dryObservation"></p>
+<p id="dryReason" hidden></p>
+</div>
+</section>
 <div class="layout" id="benchLayout">
+<section class="sceneStage" aria-label="Live 3D arm">
+<div id="phoneFeed" hidden>
+<div class="feed">
+<canvas id="phoneVideo" aria-label="Live phone camera view" hidden></canvas>
+<span id="phoneStatus" class="dot">Phone cam / Bench</span>
+<p id="phoneWaiting">Waiting for a fresh phone frame</p>
+</div>
+</div>
+<div class="twin">
+<div class="stageLabel caption" data-icon="cube">Digital twin &nbsp; / &nbsp; SO-101</div>
+<h1 class="heroType">Liquid<br><span>Transfer<i>.</i></span></h1>
+<div id="armScene"><p>Loading RUA model…</p></div>
+<span class="dot" id="sceneStatus">Connecting</span>
+</div>
+<div class="sceneStats"><span id="stageXYZ">X — &nbsp; Y — &nbsp; Z —</span><span id="sceneMode">Waiting</span><span>Gripper <strong id="sceneGrip">—</strong></span><span id="sceneAge">—</span></div>
+<p id="sceneInfo">Waiting for joint measurements from RUA.</p>
+</section>
 <div id="cameraPanel">
+<form id="viewerCommand" autocomplete="off">
+<span aria-hidden="true" class="promptSign">›</span>
+<label for="instruction">Command terminal &nbsp; / &nbsp; GPT-6.3 Astra
+<input type="text" id="instruction" aria-label="Robot instruction" maxlength="1500" required placeholder="Tell Astra what to do…" autocomplete="off"></label>
+<button type="submit" id="sendTask" aria-label="Send command to RUA" title="Send command to RUA">↗</button>
+</form>
+<div class="voice"><div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div><h3 id="route">GPT-Live 1.2 → GPT-6.3 Astra</h3><p id="voiceStatus" role="status">Speak a command and hear the result.</p></div>
+<button id="voice" class="blue" data-icon="mic" aria-pressed="false">Start voice control</button></div>
+
+</div>
+<aside id="instruments">
+<section class="feedPanel">
+<div class="between"><h2><small>[01]</small> Live feed</h2><span id="feedCount" class="caption">Waiting</span></div>
 <div class="cameraGrid">
 <div class="feed">
 <video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
@@ -32,55 +78,33 @@
 <div id="standby"><img src="/bench.svg" alt="Line drawing of the SO-101 above a tube and cup"><button id="openCam" class="white" data-icon="camera">Connect wrist camera</button><small id="camhint">RUA LiveKit · Receive video only</small></div>
 <div class="camrow" id="camrow" hidden><button id="closeCam" data-icon="camera">Camera off</button><button id="observe" data-icon="focus">Save observation</button></div>
 </div>
-<div id="phoneFeed" hidden>
-<div class="feed">
-<canvas id="phoneVideo" aria-label="Live phone camera view" hidden></canvas>
-<div class="cameraLabel"><span id="phoneStatus" class="dot">Phone camera</span></div>
-<p id="phoneWaiting">Waiting for a fresh phone frame</p>
-</div>
 <div id="comparePanel" hidden>
 <button id="compareViews" data-icon="focus" title="Inspect both cameras without moving the arm">Compare views</button>
 <p id="comparison" role="status" hidden></p>
 </div>
 </div>
-</div>
-<div class="voice"><div class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-<div><h3 id="route">GPT-Live 1.2 → GPT-6.3 Astra · Fast</h3><p id="voiceStatus">Spoken commands, silent feedback.</p></div>
-<button id="voice" class="blue" data-icon="mic">Start silent control</button></div>
-<div id="commandResult" role="status" hidden></div>
-</div>
+</section>
+<section class="procedure">
+<div class="between"><h2><small>[02]</small> Procedure</h2><a href="http://127.0.0.1:8793/viewer/" target="_blank" rel="noopener noreferrer">Viewer ↗</a></div>
+<div class="runHeadline"><strong id="runState">—</strong><span id="runModel" class="caption"></span></div>
+<ol id="toolList" aria-label="Most recent RUA tools"></ol>
+<p id="runMessage" role="status">Connecting to RUA…</p>
+</section>
 <div class="panel side">
-<div class="between"><h2>Run controls</h2><span class="pill" id="phase">Idle</span></div>
+<div class="between"><h2><small>[03]</small> Arm feedback</h2><span class="pill" id="phase">Idle</span></div>
+<div class="grip"><span class="caption">Gripper opening</span><div><strong id="jawValue">—</strong> %</div></div>
 <div class="check"><span class="tile" data-icon="arm"></span><div><h3 id="armName">SO-101</h3><p id="robot">Checking feedback…</p></div><button id="refresh" data-icon="refresh" aria-label="Refresh arm feedback"></button></div>
-<a class="check" href="#setup"><span class="tile" data-icon="path"></span><div><h3>Taught path</h3><p id="taught">Record poses in Setup</p></div><span>›</span></a>
+<details class="manual"><summary>Manual setup</summary><a class="check" href="#setup"><span class="tile" data-icon="path"></span><div><h3>Taught path</h3><p id="taught">Record poses in Setup</p></div><span>›</span></a>
 <a class="check" href="#setup"><span class="tile" data-icon="focus"></span><div><h3>Bench markers</h3><p id="markers">Camera required</p></div><span>›</span></a>
-<div class="permission">
+</details><div class="permission">
 <h3 id="lock" data-icon="arm">Checking RUA</h3>
 <p id="guide">Start voice to inspect the arm or request a move.</p>
 <button class="dark" id="authorize" disabled>Manual pour</button>
 </div></div>
-</div>
-<div class="panel recent"><div class="between"><h2>Recent activity</h2><a href="#notebook">Open notebook ↗</a></div><div id="events"></div></div>
-</section>
-<section id="scene" hidden>
-<div class="title">
-<div><h1>3D arm</h1><p>Drag to orbit. Scroll or pinch to zoom. Changing the view leaves the physical arm in place.</p></div>
-<a href="#bench" class="button">Back to bench</a>
-</div>
-<div class="sceneLayout">
-<div class="sceneStage">
-<div id="armScene"><p>Loading RUA model…</p></div>
-<span class="dot" id="sceneStatus">Connecting</span>
-</div>
-<aside id="sceneMedia" aria-label="Arm feedback and camera">
-<section class="panel sceneStats">
-<div class="between"><h2 id="sceneName">SO-101</h2><span id="sceneMode" class="pill">Waiting</span></div>
-<p id="sceneInfo">Waiting for joint measurements from RUA.</p>
-<dl><div><dt>Gripper opening</dt><dd id="sceneGrip">—</dd></div>
-<div><dt>Sample age</dt><dd id="sceneAge">—</dd></div></dl>
-</section>
 </aside>
 </div>
+<div id="commandResult" role="status" hidden></div>
+<div class="panel recent"><div class="between"><h2>Recent activity</h2><a href="#notebook">Open notebook ↗</a></div><div id="events"></div></div>
 </section>
 <section id="notebook" hidden>
 <div class="title"><div><h1>Lab notebook</h1><p>Record a trial, review observations and compare reactions.</p></div>
@@ -117,7 +141,7 @@
 <a class="button" href="#bench">Back to bench</a></div>
 <div class="setupGrid">
 <section class="panel teach">
-<div class="between"><h2>Teach the path</h2><a href="http://127.0.0.1:8793/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a></div>
+<div class="between"><h2>Teach the path</h2><a href="http://127.0.0.1:8793/viewer/" target="_blank" rel="noopener noreferrer">RUA viewer ↗</a></div>
 <p>Use the viewer to position the arm under supervision. Pause at each pose and capture fresh joint and jaw readings. Keep clear of powered motion.</p>
 <ol id="poses"></ol>
 <div class="buttons"><button id="record" class="blue">Record pose</button><button id="discard">Reset draft</button></div>
@@ -140,7 +164,7 @@
 </section>
 <section class="panel teach"><h2>Before liquids</h2><p>Verify the entire route empty, then with water over a tray. Keep the vessel open. A software stop can hold a tilted tube while liquid keeps flowing. Keep an independent physical cutoff accessible.</p></section>
 </div></div></section>
-<footer>Supervised operation only. Stop applies to LabAgent motion. Use the physical cutoff for emergencies.</footer>
+<footer><span>LabAgent &nbsp; / &nbsp; SO-101</span><span>Esc stops LabAgent motion. Use the physical cutoff for emergencies.</span></footer>
 </main>
 <dialog id="modal"><form id="dialogForm"><div class="between"><h2 id="dialogTitle"></h2><button type="button" id="cancel" aria-label="Close dialog">✕</button></div>
 <div id="contents"></div><button class="blue" id="confirm">Confirm</button></form></dialog>

@@ -173,6 +173,15 @@ def test_chart_uses_only_explicit_pairs_and_snapshots_them(book, tmp_path):
             reopened.get_chart(123456)
 
 
+def test_report_only_counts_physical_dry_results(book):
+    for outcome in ("success", "failure", "unverified", "unverified", "no_motion", "pending"):
+        book.add("dry_result", outcome, {"outcome": outcome})
+    book.add("dry_check", "Camera observation.", {"physical_attempt": False})
+    body = book.get_report(book.report())
+    assert "Successful 1 · Failed 1 · Unverified 2" in body
+    assert "Delivered vinegar volume unknown." in body
+
+
 def test_report_text_cannot_inject_links_table_cells_or_svg(book):
     text = '<script>alert("x")</script> | test\n![secret](evidence/' + "1" * 32 + ".jpg)"
     book.new(title=text, vinegar_ml=9.55, bubbles=5)

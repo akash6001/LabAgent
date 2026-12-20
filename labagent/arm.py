@@ -57,6 +57,9 @@ class _FeedbackClock:
         self._reference = None
 
     def observe(self, state):
+        # Use just one clock source. An NTP correction is independent of robot data.
+        if os.getenv("LABAGENT_WSL_CHRONY") == "1":
+            return
         stamp = state.sampled_unix_nano
         if (
             not stamp
@@ -276,7 +279,9 @@ def check_state(state, *, clock=None):
     stamp = state.sampled_unix_nano
     clock = clock or _current_clock.get()
     offset = clock.offset_ns if clock else 0
-    lead = int(stamp.root) - time.time_ns() if stamp else 0
+    from .timebase import correction_ns
+
+    lead = int(stamp.root) - (time.time_ns() + correction_ns()) if stamp else 0
     if not stamp:
         raise _StaleFeedback("Stale arm feedback. RUA supplied no sample timestamp.")
     # The absolute cap bounds the *learned offset*. Apply the same jitter

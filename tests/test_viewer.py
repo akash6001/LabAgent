@@ -80,7 +80,9 @@ def rig(monkeypatch):
     @asynccontextmanager
     async def connection():
         client = NS(
-            list_robots=AsyncMock(return_value=[robot]), get_session=AsyncMock(return_value=session)
+            list_robots=AsyncMock(return_value=[robot]),
+            get_session=AsyncMock(return_value=session),
+            state=AsyncMock(return_value=NS(joint_names=["pan", "lift", "elbow", "flex", "wrist_roll"])),
         )
         yield client, NS(state=read_state), IDENTITY, True
 
@@ -94,9 +96,15 @@ def rig(monkeypatch):
         if path == "/api/model-providers":
             return httpx.Response(200, json=[{"provider": "openai", "available": device.configured}])
         if path == f"/api/cameras/{CAMERA}":
-            headers = {"content-type": "image/jpeg"}
+            headers = {"content-type": "image/jpeg", "x-captured-at-unix-ns": str(time.time_ns())}
             if device.failure == "stale":
                 headers["x-captured-at-unix-ns"] = "1"
+            elif device.failure == "missing_stamp":
+                headers.pop("x-captured-at-unix-ns")
+            elif device.failure == "bad_stamp":
+                headers["x-captured-at-unix-ns"] = "invalid"
+            elif device.failure == "missing_frame":
+                raise httpx.ReadTimeout(KEY)
             return httpx.Response(200, headers=headers, content=b"\xff\xd8JPEG\xff\xd9")
         if path == "/api/runs":
             device.start.set()
@@ -212,7 +220,7 @@ async def test_phone_photo_is_captured_once_after_preflight_and_wrist_stays_live
 
 @pytest.mark.parametrize("frame", [None, b"", b"invalid", b"\xff\xd8\xffbroken"])
 async def test_unavailable_phone_frame_does_not_downgrade_to_wrist_only(rig, frame):
-    with pytest.raises(ArmError, match="fresh phone JPEG"):
+    with pytest.raises(viewer.ViewerRefused, match="fresh phone JPEG"):
         await rig.client.pickup(IDENTITY, lambda: None, phone_frame=lambda: frame)
     assert not rig.start.is_set() and rig.stops == 0
     assert all(r.method == "GET" and "x-model-api-key" not in r.headers for r in rig.http)
@@ -297,8 +305,48 @@ async def test_no_resubmission_and_no_unrelated_stop(rig, failure, stops):
     with pytest.raises(ArmError) as error:
         await rig.client.pickup(IDENTITY, lambda: None)
     assert KEY not in str(error.value)
+    assert not isinstance(error.value, viewer.ViewerRefused)
     assert rig.stops == stops
     assert sum(r.url.path == "/api/runs" for r in rig.http) == 1
+
+
+@pytest.mark.parametrize(
+    "failure", ["stale", "missing_stamp", "bad_stamp", "missing_frame", "clock", "arm_stamp"]
+)
+async def test_missing_input_is_a_local_refusal_only_before_post(rig, monkeypatch, failure):
+    rig.failure = failure
+    if failure == "clock":
+        monkeypatch.setattr(
+            viewer, "correction_ns", Mock(side_effect=viewer.ClockUnavailable("No clock"))
+        )
+    elif failure == "arm_stamp":
+        monkeypatch.setattr(
+            viewer, "_feedback", AsyncMock(side_effect=viewer._StaleFeedback("No stamp"))
+        )
+    with pytest.raises(viewer.ViewerRefused) as error:
+        await rig.client.task(IDENTITY, lambda: None, instruction="Observe.")
+    assert KEY not in str(error.value)
+    assert not any(r.method == "POST" for r in rig.http)
+
+
+async def test_preflight_arm_fault_still_needs_inspection(rig):
+    rig.state.fault = "Arm fault"
+    with pytest.raises(ArmError) as error:
+        await rig.client.pickup(IDENTITY, lambda: None)
+    assert not isinstance(error.value, viewer.ViewerRefused)
+    assert not any(r.method == "POST" for r in rig.http)
+
+
+async def test_loss_of_clock_after_admission_stops_run_and_never_reports_refusal(rig, monkeypatch):
+    monkeypatch.setattr(
+        viewer, "_feedback", AsyncMock(side_effect=[rig.state, viewer.ClockUnavailable("No clock")])
+    )
+    rig.state.sampled_unix_nano = NS(root=time.time_ns())
+    monkeypatch.setattr(viewer, "_stationary", AsyncMock(return_value=rig.state))
+    with pytest.raises(ArmError, match="outcome unknown") as exc:
+        await rig.client.task(IDENTITY, lambda: None, instruction="Observe.")
+    assert not isinstance(exc.value, viewer.ViewerRefused)
+    assert rig.stops == 1
 
 
 @pytest.mark.parametrize("cancel", [True, False])
@@ -356,3 +404,126 @@ async def test_unsafe_hold_stops_viewer_without_releasing(rig, failure, monkeypa
     with pytest.raises(ArmError, match="outcome unknown"):
         await rig.client.pickup(IDENTITY, guard)
     assert rig.stops == 1 and rig.polls == 1
+
+
+MISSION = 'Pick the empty "source", tilt it right over the other cylinder, return upright and hold.'
+
+
+@pytest.mark.parametrize(
+    "kind, opening, photo",
+    [
+        ("pickup", 1, False),
+        ("task", 0.6, False),
+        ("task", 1, True),
+        ("dry_transfer", 1, True),
+        ("dry_transfer", 0.55, True),
+    ],
+)
+async def test_operator_instruction_uses_the_same_recorded_viewer_loop(rig, kind, opening, photo):
+    rig.state.gripper_opening = opening
+    opts = {"phone_frame": lambda: PHONE} if photo else {}
+    result = await getattr(rig.client, kind)(IDENTITY, lambda: None, instruction=MISSION, **opts)
+    assert result["verified"] is False and result["run_id"] == rig.run_id
+    [post] = [r for r in rig.http if r.method == "POST"]
+    data = json.loads(post.content)
+    assert post.url.path == "/api/runs" and data["cameras"] == [CAMERA]
+    assert data["record"] and data["motionLimits"]["max_joint_speed"] == 0.15
+    assert data["settings"]["model"] == "gpt-6.3-astra" and data["settings"]["inferenceMode"] == "fast"
+    assert ("promptImages" in data) == photo
+    if photo:
+        assert base64.b64decode(data["promptImages"][0]["jpegBase64"]) == PHONE
+    task = data["task"]
+    assert json.dumps(MISSION) in task and "preview_pose" in task
+    if kind == "dry_transfer":
+        for text in ("TWO", "10 mm", "both fingers", "decreasing joint five", "HOLD", "No liquids"):
+            assert text in task
+    elif kind == "task":
+        assert "10 mm" not in task and "Never release" in task
+        assert "distance, route and angle" in task and "Tilt right" in task
+        assert "opening is unclear, hold upright" in task
+
+
+@pytest.mark.parametrize(
+    "opening, frame, request_text",
+    [
+        (0.5, None, MISSION),
+        (1, lambda: None, MISSION),
+        (0, lambda: PHONE, MISSION),
+        (0.97, lambda: PHONE, MISSION),
+        (1, lambda: PHONE, " "),
+    ],
+)
+async def test_dry_run_refuses_missing_reference_ambiguous_jaws_or_blank_mission(
+    rig, opening, frame, request_text
+):
+    rig.state.gripper_opening = opening
+    with pytest.raises(ArmError):
+        await rig.client.dry_transfer(
+            IDENTITY, lambda: None, phone_frame=frame, instruction=request_text
+        )
+    assert not any(r.method == "POST" for r in rig.http)
+
+
+@pytest.mark.parametrize(
+    "fault", ["opening", "collapse", "left", "revision", "limited", "unknown", "regrasp"]
+)
+async def test_dry_transfer_stops_only_admitted_request_on_telemetry_fault(rig, fault):
+    rig.state.gripper_opening = 0.55
+
+    def guard():
+        if not rig.start.is_set():
+            return
+        if fault in {"opening", "collapse"}:
+            rig.state.gripper_opening = 0.62 if fault == "opening" else 0.4
+        elif fault == "left":
+            rig.state.measured_joints = [0.0] * 4 + [0.15]
+        elif fault == "revision":
+            rig.state.revision = 2
+        else:
+            command = NS(kind="gripper" if fault == "regrasp" else "move", joint_speed=0.1)
+            if fault == "limited":
+                command.pose_limited = True
+            phase = NS(kind="unknown" if fault == "unknown" else "pending")
+            rig.state.active_command = NS(command_id="new", command=command, phase=phase)
+
+    with pytest.raises(ArmError, match="outcome unknown"):
+        await rig.client.dry_transfer(IDENTITY, guard, phone_frame=lambda: PHONE, instruction=MISSION)
+    assert rig.stops == 1 and rig.polls == 0
+
+
+def test_new_grasp_requires_measured_vertical_lift_before_transport(rig):
+    state = rig.state
+    monitor = viewer._Transfer(state)
+    state.gripper_opening = 0.8
+    monitor.observe(state, None, final=False)
+    with pytest.raises(ArmError, match="stationary closure"):
+        monitor.observe(state, None, final=True)
+    state.gripper_opening = 0.5
+    jaw = NS(command_id="close", command=NS(kind="gripper"), phase=NS(kind="finished"))
+    monitor.observe(state, jaw, final=False)
+    state.tool = NS(position=[0.12, 0, 0.2], quaternion=[1, 0, 0, 0])
+    with pytest.raises(ArmError, match="verification lift"):
+        monitor.observe(state, None, final=False)
+    state.tool = NS(position=[0.1, 0, 0.21], quaternion=[1, 0, 0, 0])
+    monitor.observe(state, None, final=False)
+    state.tool = NS(position=[0.14, 0, 0.25], quaternion=[1, 0, 0, 0])
+    monitor.observe(state, None, final=False)
+    state.measured_joints[-1] = -0.2
+    monitor.observe(state, None, final=False)
+    with pytest.raises(ArmError, match="Upright"):
+        monitor.observe(state, None, final=True)
+    state.measured_joints[-1] = 0
+    monitor.observe(state, None, final=True)
+
+
+async def test_general_wrist_task_allows_travel_and_never_replays_lost_admission(rig):
+    def guard():
+        if rig.start.is_set():
+            rig.state.tool = NS(position=[0.13, 0, 0.2], quaternion=[1, 0, 0, 0])
+
+    result = await rig.client.task(IDENTITY, guard, instruction="Move 30 millimeters sideways.")
+    assert not result["verified"]
+    rig.failure = "lost"
+    with pytest.raises(ArmError, match="outcome unknown"):
+        await rig.client.task(IDENTITY, guard, instruction="Inspect the bench.")
+    assert rig.stops == 1 and sum(r.url.path == "/api/runs" for r in rig.http) == 2

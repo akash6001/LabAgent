@@ -1,56 +1,74 @@
-# Voice and camera
+# Voice, typed tasks and camera views
 
-[GPT-Live 1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) receives microphone audio over WebRTC. It handles spoken instructions and notebook requests. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) handles robot decisions and tool calls. The [Live delegation](https://developers.openai.com/api/docs/guides/live-delegation) configuration requests Fast mode with `service_tier="priority"` and sequences tool calls. Direct Responses vision queries and viewer pickups use `fast`. The service can change the actual processing tier. See [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) for costs and limits.
+[GPT-Live 1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) receives microphone audio over WebRTC. It handles spoken instructions and notebook requests. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) handles robot decisions and tool calls. The [Live delegation](https://developers.openai.com/api/docs/guides/live-delegation) configuration requests Fast mode with `service_tier="priority"` and sequences tool calls. Direct Responses vision queries and viewer tasks request `fast`. The service can change the actual processing tier. See [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode) for costs and limits.
 
-When silent control connects, GPT-Live 1.2 also receives camera video. The browser combines the wrist and phone views when both are available. Keep sensitive labels and private conversations outside the capture area. The local notebook can include transcripts and camera evidence.
+GPT-Live 1.2 receives camera video during the two-way voice session. The browser combines the wrist and phone views when both are available. Keep sensitive labels and private conversations outside the capture area. The local notebook can include transcripts and camera evidence.
 
-## Start silent control
+## Start voice control
 
 1. Set `OPENAI_API_KEY` in the server environment. The project needs Live API access and permission to use the chosen reasoning model. The default is `gpt-6.3-astra`. `LABAGENT_REASONING_MODEL` overrides the managed delegation model only. The viewer and vision helper use Astra.
-2. Open [Bench](http://127.0.0.1:8810/?camera=wrist) in a browser with WebRTC support. Allow microphone access. Check the wrist image and the [optional phone view](../rua_web/README.md). Open **3D arm** to check the measured pose alongside the cameras.
-3. Check the bench, keep people clear of the arm and keep the physical stop accessible. Select **Start silent control**. A spoken request can move the arm directly after automatic checks, without further confirmation. Keep other speakers and recorded audio out of microphone range.
-4. Ask “What is the arm status?” Read the on-screen result and check the notebook. Spoken replies are disabled. Select **End silent control** before leaving the bench.
+2. Open [Bench](http://127.0.0.1:8810/?camera=wrist) in a browser with WebRTC support. Allow microphone access. The [phone view](../rua_web/README.md) appears beside the 3D arm when connected. Check **Live feed** for the wrist view. Compare the measured pose and **Arm feedback** with the physical arm.
+3. Check the bench, keep people clear of the arm and keep the physical stop accessible. Select **Start voice control**. This one button starts listening and spoken replies together. A spoken request can move the arm directly after automatic checks, without further confirmation. Keep other speakers and recorded audio out of microphone range.
+4. Ask “What is the arm status?” Listen for a very short reply from GPT-Live 1.2. Check the on-screen result and notebook for details. Select **End voice control** on the same button before leaving the bench.
 
 ## Which images are used
 
 - **Compare views** requests a fresh wrist and phone pair for Astra. It saves the images and observation to the notebook without requesting motion. If either view is stale, wait for both feeds to recover.
 - **Save observation** records the primary view on the current trial. Review evidence in **Notebook**.
-- For a requested pickup, Astra uses live wrist video from the viewer and a phone still when available at pickup. The phone reference can become outdated as the arm moves. Neither image is calibrated for distance, volume or secure grip. Verify the outcome in person.
+- For a viewer task, Astra uses current RUA wrist observations. When a fresh phone image is paired at submission, the viewer also receives that image as a static reference. The phone reference can become outdated as the arm moves. Neither image is calibrated for distance or volume. Verify the grip and outcome in person.
 
-## What the operator can request
+## Give a task by voice or text
 
-Ask “Can you control the arm?” to check the available physical actions and readiness. LabAgent uses the installed Hebbian RUA SDK to describe the arm tools to GPT-Live's reasoning model. Status and pose checks are read-only.
+With a matching active recorded [RUA viewer](http://127.0.0.1:8793/viewer/) session, a live wrist feed and a stationary enabled arm, choose one input.
 
-| Example | Expected effect |
+- **Voice** — Speak one complete request. GPT-Live can answer questions, record notes and request a physical task. For ordinary motion the server passes the current utterance to Astra in the viewer once. A changed, stale or ambiguous transcript may be refused.
+- **Command terminal** — Type one task on Bench and press Enter or the send arrow. This uses the viewer directly and works without starting voice control. Treat each submission as a physical instruction. Use **Compare views** or voice for read-only inspection, and **Notebook** for entries and reports.
+
+Describe the desired result in your own words. One request may include several actions. Astra can select unspecified distances, routes and angles using the current evidence. It is instructed to preview moves, inspect feedback and stop when uncertain. Checks can miss obstacles or slip. Supervise the entire path and keep the independent cutoff available.
+
+| Example | What the request means |
 | --- | --- |
-| “What do you see?” | Describe a recent frame, including visible limitations. |
-| “Grab the measuring cylinder.” | Request an Astra pickup in the recorded RUA viewer, followed by a 10 mm test lift and a hold. Requires empty, fully open jaws. |
-| “What is the arm status?” | Read local status. |
-| “What is your arm position?” | Use `observe_robot` to obtain fresh hardware feedback, including the tool position in millimetres. |
-| “Check whether this pose is reachable.” | Use `preview_pose` for a specified target. This does not move the arm or check the entire path for obstacles. |
-| “Open the gripper by five percent.” | Increase the measured opening by 0.05 if it is within range. |
-| “Move forward ten millimetres.” | Translate 10 mm along the robot's positive X axis while preserving orientation. |
-| “Rotate joint two by two degrees.” | Increase the second joint angle by 2°. |
-| “Rehome, the gripper is empty.” | Return to the saved home pose. Only give this command if the jaws really are empty and the path is clear. |
-| “Move up 20 millimeters.” or “Raise the arm two centimetres.” | Raise the unloaded gripper vertically by 20 mm once. |
-| “Neutralise the acid.” or “Pour the vinegar.” | Request exactly one taught transfer, subject to local interlocks. The phrase names the task. A pour alone cannot establish final pH. |
-| “Stop.” | Request a software stop. Keep the physical stop accessible. |
-| “Make a note that the foam reached the 40 mL mark.” | Save the dictated observation on the current trial. |
-| “Record 20 mL of vinegar and 15 bubbles in ten seconds.” | Log the spoken measurements on the current trial and update the graph. Edit existing values in the notebook. |
-| “Observe the reaction.” | Ask for a local observation. |
-| “Generate a report.” | Ask for a report from the notebook. |
+| “What is the arm status?” | Voice reads readiness and camera status. |
+| “Where is the gripper?” | Voice can read measured tool position. |
+| “Preview a move 10 millimetres higher.” | Voice requests a reachability check. A pose preview cannot establish clearance along the path. |
+| “Lift the empty source cylinder slightly and hold it upright.” | A spoken or typed dry task can involve multiple viewer jobs. Verify the lift and hold yourself. |
+| “Move the empty cylinder over the other empty cylinder, tip right, then return upright and hold.” | A supervised dry rehearsal. Use only empty labware and a clearly distinguishable receiver. |
+| “Pour the vinegar.” | This spoken protocol requests the separately [taught transfer](arm.md). Keep ordinary viewer tasks dry. |
+| “Observe the reaction.” | Voice records an observation on the current trial. |
+| “Make a note that foam reached the 40 mL mark.” | Voice records the operator’s observation. |
+| “Record 20 mL of vinegar and 15 bubbles in ten seconds.” | Voice logs the stated measurements for the graph. Edit existing values in Notebook. |
+| “Generate a report.” | Voice requests a report from the current notebook. |
 
-## Hands-free motion
+**Procedure** shows the current or last viewer task, its start time, model and up to six recent tool results. One tool returning or a task ending does not validate a physical result. Check **Arm feedback**, the cameras and the apparatus. The taught pour and notebook actions have their own activity entries, so check **Recent activity** too.
 
-Give one explicit instruction at a time. The runtime checks the recent English transcript against the delegated action, verifies the connected bench and checks the physical limits before moving. If a command is unclear, blocked or interrupted, check the bench and give a fresh command when ready. Acknowledging a request does not establish that the movement finished.
+## Interrupt or correct a task
 
-For a `run_job` request the server checks the numerical targets against measured arm feedback. Directions use the robot frame. Forward is +X, left is +Y and up is +Z. A translation preserves tool orientation. Joint numbers start at 1. Gripper opening ranges from 0 (closed) to 1 (fully open), with at most 0.10 change in one request. Use “by” for a change or “to” for a target.
+Use **Stop** or Escape. Voice listens for “stop”, “halt”, “abort”, “cancel” and “pause” in transcript fragments, even mid-sentence. Recognition can be late or mistaken. The same words at the beginning of a typed instruction request a software stop. Verify actual motion, grip and liquid flow in person. A tilted vessel may keep pouring. Do not rely on software for emergency protection.
 
-Rehoming opens the gripper first and can change its opening again at home. The same instruction must state that the jaws are empty. The controller also checks that they are nearly fully open and the saved home pose is within reach. A `finish` call ends the conversational task while keeping voice connected. It does not stop the robot.
+To correct a task, stop it, inspect the bench, then use **Review stop** once it is appropriate to clear the latch. Give a fresh instruction. Clearing a stop does not resume a previous task. A lost response may mean the arm moved. Never retry an uncertain command automatically.
 
-Recognition can be late or mistaken. Voice control does not identify the speaker. “Stop”, “halt”, “abort”, “cancel” and “pause” in input transcript fragments trigger a software stop request without waiting for a reasoning round trip. A tilted vessel can keep pouring after a motion stop. Do not rely on a cloud connection, voice command or spoken acknowledgment for emergency protection.
+## Local task API
+
+Use the same local Bench service on `http://127.0.0.1:8810` with the wrist feed active. Only the progress endpoint is read-only.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/viewer-run` | Returns `state` as `idle`, `offline`, `running`, `stopping` or `ended`. A task summary includes `id`, `started_at_ms`, `model`, `mode`, `tools` with name and status, `outcome` and a sanitized `message`. It omits prompts, arguments and raw output. |
+| `POST /api/viewer-task` | Send JSON with only `instruction` (1–1500 characters after trimming) and `request_id` (a fresh UUID), plus the header `X-LabAgent: 1`. This can start motion immediately. The request waits for the task result. Inspect the response for an `error` even on HTTP 200. |
+
+The console reserves each UUID before dispatch. A duplicate returns HTTP 409 while the same app process is running, even after an uncertain result. IDs are held in memory. A process restart clears this protection. Do not resubmit after a timeout. Check the physical arm and the viewer first.
 
 ## Connection and troubleshooting
+
+### WSL feedback timestamps
+
+If the Windows clock lags behind network time, first check the host's time sync. On WSL
+with Ubuntu chrony running in monitor mode, `chronyc -h ::1 -n -c tracking` can show the
+network correction. Set `LABAGENT_WSL_CHRONY=1` in the private local configuration and
+restart the idle console to use that reference. LabAgent skips the host-derived PHC0
+clock and requires a synchronized network source. It only accepts a positive correction
+of up to one second, so a stale arm sample cannot become younger. The system clock
+is unchanged. If the reference expires, feedback becomes unavailable.
 
 ### RUA wrist camera
 
@@ -58,7 +76,7 @@ The wrist camera subscribes to the named RUA video feed with a watch-only LiveKi
 
 After a disconnect, mute or interrupted stream, LabAgent requests fresh watch access for the same camera. It retries after 1, 2, 4, 8 and then 16 seconds between attempts. Selecting **Camera off** cancels an active connection or a pending retry. A change of camera name requires a new manual connection.
 
-Reconnection restores only the picture. Inspect the bench and verify the live video before starting a new voice session or requesting a motion. The wrist camera moves with the gripper. A calibration made with a fixed bench camera does not apply to a moving wrist view.
+The microphone stays available while the wrist feed reconnects. A dropped voice connection can reconnect while the same microphone is active. The console never replays an earlier instruction. The wrist camera moves with the gripper. A calibration made with a fixed bench camera does not apply to a moving wrist view.
 
 ### GPT-Live
 

@@ -39,7 +39,7 @@ async function api(path, body, type="application/json") {
     method: body ? "POST" : "GET",
     headers: {"X-LabAgent":"1", "Content-Type":type, "X-Camera-Source":wrist?"wrist":"usb"},
     body: body && type === "application/json" ? JSON.stringify(body) : body,
-    signal: AbortSignal.timeout(["state","frame"].includes(path)?2400:body?.action==="stop"?4500:18000),
+    signal: AbortSignal.timeout(path==="viewer-task"?150000:["state","frame","viewer-run"].includes(path)?2400:body?.action==="stop"?4500:18000),
   });
   const data = await r.json();
   if (!r.ok) throw Error(typeof data.detail === "string" ? data.detail : "Check the submitted values.");
@@ -55,16 +55,52 @@ function click(id, fn) {
   };
 }
 let state, page, stream, mic, wrist, opening, voiceState="closed", selected, previewURL, lastEvent, lastPose;
+let retryVoice, retryDelay=1000, keepVoice=false;
 const video=$("video"), frame = document.createElement("canvas"), overlay=$("overlay");
 const voice = new LiveClient((status, detail) => {
   voiceState=status;
   $("voiceStatus").textContent=detail;
-  $("wave").classList.toggle("on",status==="connected");
-  icon($("voice"),status==="connecting"?"Connecting…":status==="connected"?"End silent control":"Start silent control");
-  $("voice").disabled=status==="connecting";
-  if (["closed","error"].includes(status)) {
-    mic?.getTracks().forEach(t=>t.stop()); mic=null;
+  const listening=status==="connected"||status==="playback";
+  if(listening) retryDelay=1000;
+  $("wave").classList.toggle("on",listening);
+  if (status==="error" && keepVoice && mic?.getAudioTracks()[0]?.readyState==="live") {
+    clearTimeout(retryVoice);
+    $("voiceStatus").textContent="Voice reconnecting · Mic on";
+    retryVoice=setTimeout(reconnectVoice,retryDelay);
+    retryDelay=Math.min(15000,retryDelay*2);
+  } else if (["closed","error"].includes(status)) {
+    releaseMic();
   }
+  icon($("voice"),keepVoice?"End voice control":"Start voice control");
+  $("voice").setAttribute("aria-pressed",String(keepVoice));
+  $("voice").disabled=false;
+});
+function releaseMic(){
+  keepVoice=false;
+  clearTimeout(retryVoice);
+  mic?.getTracks().forEach(t=>t.stop());
+  mic=null;
+}
+async function reconnectVoice(){
+  if(!keepVoice||voice.peer)return;
+  if(mic?.getAudioTracks()[0]?.readyState!=="live"){
+    await endVoice();
+    toast("Microphone disconnected.");
+    return;
+  }
+  try {await voice.connect(mic,paintViews);}
+  catch(e){if(keepVoice)toast(e.message);}
+}
+async function endVoice(){
+  const closing=voice.close();
+  releaseMic();
+  icon($("voice"),"Start voice control");
+  $("voice").setAttribute("aria-pressed","false");
+  $("voiceStatus").textContent="Voice disconnected.";
+  await closing;
+}
+document.addEventListener("pointerdown",()=>{
+  if(voice.playbackBlocked)void voice.playReplies().catch(()=>toast("Allow audio playback in this tab."));
 });
 async function chooseCamera(){
   const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="videoinput");
@@ -174,7 +210,6 @@ async function startFeed(){
         video.srcObject=null;
         if(state?.running)void stop();
         toast(reason);
-        await voice.close("Camera interrupted. Reconnect voice after video returns.");
       },
       async onReconnect(handle){
         if(wrist!==handle)return;
@@ -218,13 +253,11 @@ async function closeCam(){
   invalidateFeed();
   if(page==="setup"){video.classList.remove("previewVideo");overlay.before(video);}
   if(old && (state?.running))void stop();
-  const closingVoice=voice.close();
   if(oldWrist)oldWrist.close();else old?.getTracks().forEach(t=>t.stop());
   video.srcObject=null;
   $("standby").hidden=false; $("camrow").hidden=true; $("setupCam").textContent="Start camera";
   $("camstate").textContent="Camera off"; $("resolution").textContent="";
   $("cameras").disabled=false;$("reference").hidden=true;$("noPreview").hidden=false;
-  await closingVoice;
 }
 click("openCam",openCam);click("closeCam",closeCam);
 click("setupCam",async()=>{
@@ -233,14 +266,6 @@ click("setupCam",async()=>{
   try{await openCam();}finally{if(!stream)moveVideo();}
 });
 function moveVideo(){
-  // Keep the same camera, frame callbacks and voice session while changing views.
-  const host=page==="scene"?$("sceneMedia"):$("benchLayout");
-  const panel=$("cameraPanel");
-  if(panel.parentNode!==host){
-    const before=host===$("benchLayout")?host.firstElementChild:null;
-    if(host.moveBefore)host.moveBefore(panel,before);
-    else host.insertBefore(panel,before);
-  }
   if(page==="setup" && stream){
     if(video.parentNode!==$("preview"))$("preview").prepend(video);
     video.classList.add("previewVideo");
@@ -266,16 +291,29 @@ function paintViews(ctx){
   if(primary)draw(video,wrist?"RUA wrist":"Bench USB",0,second?split:1024);
   if(second)draw(phone,"External phone",split,1024-split);
 }
-click("voice",async()=>{
-  if(voice.peer)return voice.close();
-  if(!state?.gpt)throw Error("Set OPENAI_API_KEY and restart LabAgent.");
-  await openCam();
+let voiceGeneration=0;
+$("voice").onclick=async()=>{
+  const turn=++voiceGeneration;
+  if(keepVoice||voice.peer)return endVoice();
+  if(!state?.gpt)return toast("Set OPENAI_API_KEY and restart LabAgent.");
+  if(state?.connected)return toast("Voice is running in another tab.");
+  keepVoice=true;
+  icon($("voice"),"End voice control");
+  $("voice").setAttribute("aria-pressed","true");
+  $("voiceStatus").textContent="Connecting microphone…";
+  if(!stream&&!wrist)openCam().catch(e=>toast(e.message));
   try{
-    mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    const input=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    if(turn!==voiceGeneration||!keepVoice){input.getTracks().forEach(t=>t.stop());return;}
+    mic=input;
     await voice.connect(mic,paintViews);
-  }catch(e){mic?.getTracks().forEach(t=>t.stop());throw e;}
-});
-window.addEventListener("pagehide",()=>{void closeCam();});
+  }catch(e){
+    if(turn!==voiceGeneration)return;
+    if(!mic)await endVoice();
+    toast(e.message);
+  }
+};
+window.addEventListener("pagehide",()=>{void endVoice();void closeCam();});
 const poses={
   home:"Start with the jaws open, clear of the stand.",
   approach:"Move to the approach above the tube.",
@@ -360,12 +398,83 @@ click("archiveTrial",()=>{
     "<p>Its measurements will leave the graph. You can restore the trial and its entries from the archive.</p>",
     "Archive trial",async()=>{await cmd("archive",{trial});selected=null;await notebook();});
 });
+let stopGeneration=0;
 async function stop(){
+  stopGeneration++;
   $("modal").close();
   try{toast((await cmd("stop")).message);}catch{toast("Stop unconfirmed. Use the independent physical cutoff.");}
   await refresh();
 }
 $("stop").onclick=stop;
+let sending=false;
+const stopWords=/^(?:please[\s,]+)?(?:emergency\s+)?(?:stop|halt|abort|cancel|pause)\b/i;
+$("instruction").onkeydown=event=>{
+  if(event.key==="Enter"&&!event.isComposing&&stopWords.test(event.currentTarget.value.trim())){
+    event.preventDefault();
+    event.currentTarget.value="";
+    void stop();
+  }
+};
+$("viewerCommand").onsubmit=async event=>{
+  event.preventDefault();
+  const field=$("instruction"), instruction=field.value.trim();
+  if(!instruction)return;
+  if(stopWords.test(instruction)){
+    field.value="";
+    await stop();
+    return;
+  }
+  if(sending)return;
+  const generation=stopGeneration, started=performance.now();
+  sending=true;
+  $("sendTask").disabled=true;
+  field.readOnly=true;
+  try{
+    if(state?.latched)throw Error("Stop is engaged. Inspect the arm and grip in person before using Review stop.");
+    if(state?.running)throw Error("A task is in progress. No command was queued.");
+    if(!stream&&$("cameras").value==="wrist")await openCam();
+    if(generation!==stopGeneration||document.hidden||page!=="bench"||performance.now()-started>8000)
+      throw Error("Instruction cancelled before dispatch.");
+    if(!wrist||!stream||!lastUpload||performance.now()-lastUpload>=1750)
+      throw Error("Connect the live RUA wrist camera first.");
+    field.value="";
+    field.readOnly=false;
+    const result=await api("viewer-task",{request_id:crypto.randomUUID(),instruction});
+    if(result.error)toast(result.error);
+  }catch(error){
+    toast(error.name==="TimeoutError"||error.name==="TypeError"?
+      "Run status unknown. Check RUA before sending another command.":error.message);
+  }finally{
+    sending=false;
+    field.readOnly=false;
+    $("sendTask").disabled=false;
+    void refresh();
+  }
+};
+let lastRun;
+async function pollRun(){
+  if(document.hidden||page!=="bench")return;
+  const run=await api("viewer-run").catch(()=>({state:"offline"}));
+  const key=JSON.stringify(run);
+  if(key===lastRun)return;
+  lastRun=key;
+  $("runState").textContent=run.state;
+  const model=run.model==="gpt-6.3-astra"?"GPT-6.3 Astra":run.model;
+  $("runModel").textContent=[model,run.mode].filter(Boolean).join(" · ");
+  $("toolList").replaceChildren(...(run.tools||[]).map(tool=>{
+    const item=element("li",tool.name);
+    item.dataset.status=tool.status;
+    item.append(element("small",tool.status));
+    return item;
+  }));
+  const time=run.started_at_ms?new Date(run.started_at_ms).toLocaleTimeString("en-GB")+" · ":"";
+  $("runMessage").textContent=time+(run.message||({
+    idle:"Waiting for a request.",offline:"Viewer unavailable. Check RUA.",running:"Astra is working in RUA.",stopping:"Stop requested."
+  })[run.state]);
+}
+async function watchRun(){
+  try{await pollRun();}finally{setTimeout(watchRun,1100);}
+}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!e.repeat){e.preventDefault();void stop();}});
 click("reset",()=>dialog("Review the stopped run",
   '<p>Check the last command in RUA. A step may have acted even if its reply was lost. Clearing this stop never resumes motion.</p><label><input required type="checkbox">I verified the actual arm, grip and vessel state.</label>',
@@ -567,7 +676,7 @@ function clearPhone(){
   compareVisibility();
 }
 function phoneVisibility(){
-  if(!phoneOnline||document.hidden||!["bench","scene"].includes(page)){
+  if(!phoneOnline||document.hidden||page!=="bench"){
     phoneRequest?.abort();
     clearPhone();
     $("phoneFeed").hidden=true;
@@ -612,16 +721,46 @@ setInterval(async()=>{
   }catch{clearPhone();}
   finally{bitmap?.close();phoneRequest=null;}
 },250);
+function renderDryTrial(trial){
+  $("dryTrial").hidden=!trial?.enabled;
+  if(!trial?.enabled)return;
+  // The state poll repeats every 800 ms. Announce only changed observations.
+  const set=(id,value)=>{
+    if($(id).textContent!==value)$(id).textContent=value;
+  };
+  const count=value=>Number.isSafeInteger(value)&&value>=0?String(value):"—";
+  set("dryAttempts",count(trial.attempts));
+  set("drySuccesses",count(trial.successes));
+  set("dryFailures",count(trial.failures));
+  set("dryUnverified",count(trial.unverified));
+  set("dryChecks",count(trial.checks)+(trial.checks===1?" camera check":" camera checks"));
+  set("dryStatus",trial.status||"");
+  set("dryObservation",trial.observation||"Waiting for the first observation.");
+  set("dryReason",trial.reason||"");
+  $("dryReason").hidden=!trial.reason;
+  const captured=Date.parse(trial.captured_at);
+  $("dryTime").hidden=!Number.isFinite(captured);
+  if(Number.isFinite(captured)){
+    const date=new Date(captured);
+    $("dryTime").dateTime=date.toISOString();
+    $("dryTime").title=date.toLocaleString();
+    set("dryTime",date.toLocaleTimeString("en-GB"));
+  }
+}
 function render(s){
+  renderDryTrial(s.dry_trial);
   phoneOnline=!!s.phone?.online;
   phoneVisibility();
   const t=s.teacher,robot=s.robot;
-  if(s.models)$("route").textContent="GPT-Live 1.2 → "+(s.models.robot==="gpt-6.3-astra"?"GPT-6.3 Astra":s.models.robot)+" · "+s.models.mode;
+  if(s.models)$("route").title="GPT-Live 1.2 → "+(s.models.robot==="gpt-6.3-astra"?"GPT-6.3 Astra":s.models.robot)+" · "+s.models.mode;
   $("trialnum").textContent="Trial "+s.trial;
   $("alarm").hidden=!s.latched;$("reset").disabled=s.running;
   $("phase").textContent=s.latched?"Stopped":s.approved?"Authorized":s.phase;
   $("phase").classList.toggle("on",!!(s.running||s.approved)&&!s.latched);
   const link=s.link;
+  $("jawValue").textContent=link?.online&&Number.isFinite(link.opening)?(100*link.opening).toFixed(1):"—";
+  $("stageXYZ").textContent=link?.online&&link.xyz_mm?
+    link.xyz_mm.map((v,i)=>"XYZ"[i]+" "+v.toFixed(1)).join("  ")+" mm":"X —  Y —  Z —";
   $("armName").textContent=link?.arm||robot.arm||"SO-101";
   $("robot").textContent=link?.online?
     "Live · "+link.mode+" · "+link.age_ms+" ms"+(link.xyz_mm?" · Z "+link.xyz_mm[2]+" mm":""):
@@ -632,6 +771,7 @@ function render(s){
   const camerasReady=!!(s.camera&&stream&&lastUpload&&performance.now()-lastUpload<1750&&
     s.camera_source===(wrist?"wrist":"usb"));
   $("observe").disabled=!camerasReady;
+  $("feedCount").textContent=[camerasReady?(wrist?"Wrist":"USB"):"",phoneOnline?"Phone":""].filter(Boolean).join(" + ")||"Waiting";
   const v=s.analysis.vessels;
   const issue=s.issue||v?.vinegar?.reason||v?.beaker?.reason;
   $("markers").textContent=!camerasReady?"Waiting for camera":s.calibrated?issue||"Reference matched":ids.length+"/6 detected · Fixed path only";
@@ -644,21 +784,21 @@ function render(s){
   if(stream)$("camstate").textContent=camerasReady?(wrist?"LiveKit · "+wrist.name:"USB camera"):frameError||"Waiting for frames";
   $("authorize").hidden=s.connected||!t.saved;
   $("authorize").disabled=s.running||s.latched||!t.saved||!camerasReady||!!(s.calibrated&&issue)||!link?.online||!link.can_control||link.mode!=="holding";
-  icon($("lock"),s.latched?"Stop latched":s.running?"In progress":link?.online&&link.mode==="disabled"?"Motors disabled":s.connected?"Direct voice control":"Voice offline");
+  icon($("lock"),s.latched?"Stop latched":s.running?"In progress":link?.online&&link.mode==="disabled"?"Motors disabled":s.connected?"Listening":"Voice offline");
   $("guide").textContent=s.latched?"Inspect the physical arm and the last event.":s.running?"Supervise the full path. Say “Stop” if anything changes.":
     !link?.online?"Waiting for live feedback. Reconnection is automatic.":!link.can_control?"Read-only RUA assignment. Check your workspace role.":
     link.mode==="disabled"?"Check clearance, then select Connect & Enable in the RUA viewer. Wait for holding.":
-    !s.connected?"Start voice to use RUA tools. Motion requests can move the arm immediately.":
+    !s.connected?"Speak or type a request. Commands can move the arm immediately.":
     !camerasReady?"Camera required for motion.":link.mode!=="holding"?"Wait for a stationary, enabled arm.":
-    "Speak a specific movement to act immediately. Say “Preview” to check a target without moving.";
+    "Astra chooses the route and distance. Say “Stop” to interrupt.";
   if(!s.connected&&voiceState==="connected"&&voice.ownsCall)void voice.close("Control connection closed.");
   if(!voice.peer&&s.connected)$("voiceStatus").textContent="Voice is running in another tab.";
   else if(!voice.peer&&!s.connected&&$("voiceStatus").textContent==="Voice is running in another tab.")
-    $("voiceStatus").textContent="Spoken commands, silent feedback.";
+    $("voiceStatus").textContent="Speak a command and hear the result.";
   showTeaching(t);
   if(lastEvent!==s.entries[0]?.id){
     lastEvent=s.entries[0]?.id;
-    const last=s.entries.find(e=>["fault","refused","stop","complete","live_error","start","motion","reset","tool"].includes(e.kind));
+    const last=s.entries.find(e=>["fault","refused","stop","complete","viewer_result","live_error","start","motion","reset","tool"].includes(e.kind));
     $("commandResult").hidden=!last;
     if(last){
       $("commandResult").textContent=new Date(last.at).toLocaleTimeString("en-GB")+" · "+last.message;
@@ -674,12 +814,16 @@ async function refresh(){
   refreshing=true;
   try{state=await api("state");render(state);}
   catch(e){
+    renderDryTrial(null);
     phoneOnline=false;phoneVisibility();
     $("robot").textContent="Console disconnected";
     $("robot").classList.remove("online");
     $("camstate").classList.remove("on");
     $("phase").classList.remove("on");
     $("phase").textContent="Unknown";
+    $("stageXYZ").textContent="X —  Y —  Z —";
+    $("jawValue").textContent="—";
+    $("feedCount").textContent="Unknown";
     $("markers").textContent="No current status";
     $("guide").textContent="Controller unavailable. Check the arm in person.";
     icon($("lock"),"Connection lost");
@@ -695,7 +839,6 @@ function paintArm(data, message){
   armDisplay.update(data);
   $("sceneStatus").classList.toggle("on",!!data);
   $("sceneStatus").textContent=data?"Live pose":"No live pose";
-  $("sceneName").textContent=data?.arm||"SO-101";
   $("sceneMode").textContent=data?.mode||"Waiting";
   $("sceneMode").classList.toggle("on",!!data);
   $("sceneInfo").textContent=message;
@@ -721,7 +864,7 @@ async function pollScene(signal){
       !data.measuredJoints.every(Number.isFinite)||!Number.isFinite(data.gripperOpening)){
       paintArm(null,"Waiting for all five joint angles and the gripper reading.");
     }else{
-      paintArm(data,"Measured joint angles from RUA. Check the camera for physical clearance.");
+      paintArm(data,"Drag to orbit. Scroll or pinch to zoom.");
       // Expire the last pose even if the next request hangs or the server stops.
       sceneExpiry=setTimeout(()=>paintArm(null,"Feedback expired. Waiting for a new sample."),remaining);
     }
@@ -734,10 +877,9 @@ async function sceneVisibility(){
   sceneSession?.abort();
   clearTimeout(nextScenePoll);
   clearTimeout(sceneExpiry);
-  if(page!=="scene"||document.hidden){
+  if(page!=="bench"||document.hidden){
     if(armDisplay){
       paintArm(null,"Waiting for fresh feedback from the arm.");
-      if(page!=="scene"){armDisplay.destroy();armDisplay=null;}
     }
     return;
   }
@@ -756,8 +898,9 @@ async function sceneVisibility(){
 }
 document.addEventListener("visibilitychange",sceneVisibility);
 function navigate(){
-  page=["notebook","setup","scene"].includes(location.hash.slice(1))?location.hash.slice(1):"bench";
-  document.title="LabAgent · "+({bench:"Bench",notebook:"Notebook",scene:"3D arm",setup:"Setup"})[page];
+  if(location.hash==="#scene")history.replaceState(null,"","#bench");
+  page=["notebook","setup"].includes(location.hash.slice(1))?location.hash.slice(1):"bench";
+  document.title="LabAgent · "+({bench:"Bench",notebook:"Notebook",setup:"Setup"})[page];
   for(const link of document.querySelectorAll("nav a")){
     const active=link.hash==="#"+page;
     link.classList.toggle("active",active);$(link.hash.slice(1)).hidden=!active;
@@ -772,7 +915,7 @@ function navigate(){
 }
 window.addEventListener("hashchange",navigate);
 $("authorize").disabled=true;
-navigate();refresh();setInterval(refresh,800);
+navigate();refresh();setInterval(refresh,800);void watchRun();
 if(new URLSearchParams(location.search).get("camera")==="wrist"){
   history.replaceState(null,"",location.pathname+location.hash);
   openCam().catch(e=>toast(e.message));

@@ -6,6 +6,7 @@ import time
 from contextlib import asynccontextmanager
 
 from .arm import ArmError, _clock_scope, _StaleFeedback, check_state, connection
+from .timebase import correction_ns
 
 STREAM_TIMEOUT = 4.0
 RETRY_SECONDS = (1, 2, 4, 8, 15)
@@ -37,6 +38,10 @@ class Telemetry:
         state = self._state
         age = None
         offset = self._clock.offset_ns if self._clock else 0
+        try:
+            offset += correction_ns()
+        except ArmError as exc:
+            status, reason = "stale", str(exc)
         if self._sampled_ns is not None:
             age = max(0, (time.time_ns() + offset - self._sampled_ns) // 1_000_000)
         if status == "live":
